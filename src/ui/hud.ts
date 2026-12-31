@@ -1,4 +1,4 @@
-import { BUILDINGS, RESOURCE_INFO, TECH_PATHS, TECHS, TRAINABLE_UNITS, TRIBES, TRIBE_LIST, UNITS } from '../game/data';
+import { BUILDINGS, RESOURCE_INFO, TECH_BANDS, TECHS, TRAINABLE_UNITS, TRIBES, TRIBE_LIST, UNITS } from '../game/data';
 import { GameEngine } from '../game/engine';
 import { sound } from '../game/sound';
 import { BuildingType, CombatPreview, Difficulty, GameConfig, GameMode, MapSize, TechId, UnitTypeId } from '../game/types';
@@ -37,6 +37,8 @@ export class HudController {
   private bottomHud = document.getElementById('bottom-hud')!;
   private startScreen = document.getElementById('start-screen')!;
   private techModal = document.getElementById('tech-modal')!;
+  private techDetailOverlay = document.getElementById('tech-detail-overlay')!;
+  private techDetailCard = document.getElementById('tech-detail-card')!;
   private upgradeModal = document.getElementById('upgrade-modal')!;
   private gameoverModal = document.getElementById('gameover-modal')!;
   private leaderboardPanel = document.getElementById('leaderboard-panel')!;
@@ -192,9 +194,11 @@ export class HudController {
   toggleTechModal(open?: boolean): void {
     const show = open ?? this.techModal.classList.contains('hidden');
     if (show) {
+      this.techDetailOverlay.classList.add('hidden');
       this.techModal.classList.remove('hidden');
       this.renderTechTree();
     } else {
+      this.techDetailOverlay.classList.add('hidden');
       this.techModal.classList.add('hidden');
     }
   }
@@ -605,43 +609,168 @@ export class HudController {
     if (!this.engine) return;
     const p = this.engine.humanPlayer;
     document.getElementById('tech-gold')!.textContent = String(p.gold);
+    document.getElementById('tech-income')!.textContent = `+${this.engine.getIncome(this.engine.humanTribe)}`;
+    document.getElementById('tech-score')!.textContent = String(p.score);
+    document.getElementById('tech-turn')!.textContent = String(this.engine.turn);
 
     const grid = document.getElementById('tech-tree-grid')!;
     grid.innerHTML = '';
 
-    for (const path of TECH_PATHS) {
-      const row = document.createElement('div');
-      row.className = 'tech-path-row';
+    // Exact 1 -> 2 -> 2 -> 1 Hexonia diamond node coordinates inside 480x224 viewBox
+    const coords = {
+      root: { x: 64, y: 112 },
+      u1: { x: 182, y: 54 },
+      u2: { x: 298, y: 54 },
+      l1: { x: 182, y: 168 },
+      l2: { x: 298, y: 168 },
+      mastery: { x: 416, y: 112 },
+    };
 
-      const label = document.createElement('div');
-      label.className = 'tech-path-label';
-      label.style.borderColor = path.color;
-      label.style.color = path.color;
-      label.textContent = path.name;
-      row.appendChild(label);
+    for (const band of TECH_BANDS) {
+      const bandEl = document.createElement('div');
+      bandEl.className = 'research-band';
 
-      for (const techId of path.techs) {
-        const tech = TECHS[techId];
-        const owned = p.techs.has(techId);
-        const prereqMet = !tech.prereq || p.techs.has(tech.prereq);
-        const cost = this.engine.getTechCost(this.engine.humanTribe, techId);
-        const affordable = prereqMet && !owned && p.gold >= cost;
+      const lineColor = (from: TechId, to: TechId) =>
+        p.techs.has(from) && p.techs.has(to) ? '#38bdf8' : p.techs.has(from) ? '#648599' : '#334b57';
+
+      // SVG fork/merge connector lines behind the hexagonal nodes
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('class', 'research-lines');
+      svg.setAttribute('viewBox', '0 0 480 224');
+      svg.setAttribute('preserveAspectRatio', 'none');
+
+      const paths: Array<{ d: string; color: string }> = [
+        // Root -> Upper 1
+        { d: `M ${coords.root.x} ${coords.root.y} L 118 112 L 138 ${coords.u1.y} L ${coords.u1.x} ${coords.u1.y}`, color: lineColor(band.root, band.upper[0]) },
+        // Root -> Lower 1
+        { d: `M ${coords.root.x} ${coords.root.y} L 118 112 L 138 ${coords.l1.y} L ${coords.l1.x} ${coords.l1.y}`, color: lineColor(band.root, band.lower[0]) },
+        // Upper 1 -> Upper 2
+        { d: `M ${coords.u1.x} ${coords.u1.y} L ${coords.u2.x} ${coords.u2.y}`, color: lineColor(band.upper[0], band.upper[1]) },
+        // Lower 1 -> Lower 2
+        { d: `M ${coords.l1.x} ${coords.l1.y} L ${coords.l2.x} ${coords.l2.y}`, color: lineColor(band.lower[0], band.lower[1]) },
+        // Upper 2 -> Mastery
+        { d: `M ${coords.u2.x} ${coords.u2.y} L 346 ${coords.u2.y} L 366 112 L ${coords.mastery.x} ${coords.mastery.y}`, color: lineColor(band.upper[1], band.mastery) },
+        // Lower 2 -> Mastery
+        { d: `M ${coords.l2.x} ${coords.l2.y} L 346 ${coords.l2.y} L 366 112 L ${coords.mastery.x} ${coords.mastery.y}`, color: lineColor(band.lower[1], band.mastery) },
+      ];
+
+      for (const seg of paths) {
+        const pathEl = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        pathEl.setAttribute('d', seg.d);
+        pathEl.setAttribute('fill', 'none');
+        pathEl.setAttribute('stroke', seg.color);
+        pathEl.setAttribute('stroke-width', seg.color === '#38bdf8' ? '3.5' : '2.8');
+        pathEl.setAttribute('stroke-linejoin', 'round');
+        svg.appendChild(pathEl);
+      }
+      bandEl.appendChild(svg);
+
+      const placements: Array<{ id: TechId; x: number; y: number }> = [
+        { id: band.root, ...coords.root },
+        { id: band.upper[0], ...coords.u1 },
+        { id: band.upper[1], ...coords.u2 },
+        { id: band.lower[0], ...coords.l1 },
+        { id: band.lower[1], ...coords.l2 },
+        { id: band.mastery, ...coords.mastery },
+      ];
+
+      for (const item of placements) {
+        const tech = TECHS[item.id];
+        const owned = p.techs.has(item.id);
+        const prereqMet = this.engine.hasTechPrereqs(this.engine.humanTribe, item.id);
+        const cost = this.engine.getTechCost(this.engine.humanTribe, item.id);
+        const affordable = p.gold >= cost;
+
+        const stateCls = owned ? 'owned' : prereqMet ? (affordable ? 'available' : 'available cant-afford') : 'locked';
 
         const btn = document.createElement('button');
-        btn.className = `tech-node ${owned ? 'owned' : affordable ? 'available' : 'locked'}`;
-        btn.disabled = !affordable;
-        btn.innerHTML = `
-          <div class="tn-head"><span>${tech.icon} ${tech.name}</span></div>
-          <div class="tn-desc">${tech.description}</div>
-          <div class="tn-cost">${owned ? '✓ Unlocked' : `${cost} 🪙`}</div>
-        `;
-        if (affordable) {
-          btn.addEventListener('click', () => this.callbacks.onResearch(techId));
+        btn.className = `hex-node ${stateCls}`;
+        btn.style.left = `${(item.x / 480) * 100}%`;
+        btn.style.top = `${(item.y / 224) * 100}%`;
+
+        if (!owned && prereqMet) {
+          // Iconic Hexonia gold-bordered hex with golden ribbon banner!
+          btn.innerHTML = `
+            <div class="hex-border">
+              <div class="hex-inner"><span class="hex-icon">${tech.icon}</span></div>
+            </div>
+            <div class="hex-ribbon">
+              <span class="hex-ribbon-name">${tech.name}</span>
+              <span class="hex-ribbon-cost">🪙 ${cost}</span>
+            </div>
+          `;
+        } else if (owned) {
+          btn.innerHTML = `
+            <div class="hex-border">
+              <div class="hex-inner"><span class="hex-icon">${tech.icon}</span></div>
+            </div>
+            <div class="hex-label">${tech.name}</div>
+          `;
+        } else {
+          btn.innerHTML = `
+            <div class="hex-border">
+              <div class="hex-inner"><span class="hex-icon">${tech.icon}</span></div>
+            </div>
+            <div class="hex-label">${tech.name}</div>
+            <div class="hex-subcost">🪙 ${cost}</div>
+          `;
         }
-        row.appendChild(btn);
+
+        btn.addEventListener('click', () => {
+          sound.click();
+          this.openTechDetail(item.id);
+        });
+        bandEl.appendChild(btn);
       }
-      grid.appendChild(row);
+
+      grid.appendChild(bandEl);
     }
+  }
+
+  private openTechDetail(techId: TechId): void {
+    if (!this.engine) return;
+    const p = this.engine.humanPlayer;
+    const tech = TECHS[techId];
+    const owned = p.techs.has(techId);
+    const prereqMet = this.engine.hasTechPrereqs(this.engine.humanTribe, techId);
+    const cost = this.engine.getTechCost(this.engine.humanTribe, techId);
+    const canBuy = !owned && prereqMet && p.gold >= cost;
+
+    const missing = tech.prereqs.filter((r) => !p.techs.has(r)).map((r) => TECHS[r].name);
+    const hexState = owned ? 'owned' : prereqMet ? 'available' : 'locked';
+
+    this.techDetailCard.innerHTML = `
+      <div class="td-hex-wrap">
+        <div class="hex-node ${hexState}" style="position:static;transform:none;pointer-events:none">
+          <div class="hex-border">
+            <div class="hex-inner"><span class="hex-icon">${tech.icon}</span></div>
+          </div>
+        </div>
+      </div>
+      <h3 class="td-title">${tech.name}</h3>
+      <p class="td-desc">${tech.description}</p>
+      ${missing.length ? `<div class="td-req">🔒 Requires: ${missing.join(' + ')}</div>` : ''}
+      <div class="td-actions">
+        <button id="btn-td-close" class="btn-td-close">Close</button>
+        ${
+          owned
+            ? `<button class="btn-td-research" disabled>✓ Researched</button>`
+            : `<button id="btn-td-buy" class="btn-td-research" ${canBuy ? '' : 'disabled'}>Research 🪙 ${cost}</button>`
+        }
+      </div>
+    `;
+
+    this.techDetailOverlay.classList.remove('hidden');
+
+    document.getElementById('btn-td-close')!.addEventListener('click', () => {
+      sound.click();
+      this.techDetailOverlay.classList.add('hidden');
+    });
+
+    document.getElementById('btn-td-buy')?.addEventListener('click', () => {
+      this.callbacks.onResearch(techId);
+      this.techDetailOverlay.classList.add('hidden');
+    });
   }
 
   private checkPendingUpgradeModal(): void {
