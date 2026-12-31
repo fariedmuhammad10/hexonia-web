@@ -18,13 +18,14 @@ export interface HudCallbacks {
   onCastHealAura: (unitId: string) => void;
   onResearch: (techId: TechId) => void;
   onApplyUpgrade: (cityId: string, optionId: string) => void;
+  onSelectLayer: (layer: 'unit' | 'board') => void;
 }
 
 export class HudController {
   private callbacks: HudCallbacks;
   private engine: GameEngine | null = null;
   private selectedTileKey: string | null = null;
-  private inspectorTab: 'unit' | 'city' = 'unit';
+  private selectionLayer: 'unit' | 'board' = 'unit';
 
   private setupConfig: GameConfig = {
     playerTribe: 'frelia',
@@ -218,15 +219,9 @@ export class HudController {
     this.refresh();
   }
 
-  setSelectedTile(tileKey: string | null): void {
+  setSelectedTile(tileKey: string | null, layer: 'unit' | 'board' = 'unit'): void {
     this.selectedTileKey = tileKey;
-    if (tileKey && this.engine) {
-      const unit = this.engine.getUnitAt(tileKey);
-      const city = this.engine.getCityAt(tileKey);
-      if (unit && !city) this.inspectorTab = 'unit';
-      else if (city && !unit) this.inspectorTab = 'city';
-      else if (unit && city) this.inspectorTab = unit.ownerId === this.engine.humanTribe ? 'unit' : 'city';
-    }
+    this.selectionLayer = layer;
     this.renderInspector();
   }
 
@@ -359,15 +354,12 @@ export class HudController {
     const unit = this.engine.getUnitAt(tile.key);
     const city = this.engine.getCityAt(tile.key);
 
-    if (unit && city) {
-      if (this.inspectorTab === 'unit') this.renderUnitInspector(unit, true);
-      else this.renderCityInspector(city, true);
-    } else if (unit) {
-      this.renderUnitInspector(unit, false);
+    if (unit && this.selectionLayer === 'unit') {
+      this.renderUnitInspector(unit, Boolean(city));
     } else if (city) {
-      this.renderCityInspector(city, false);
+      this.renderCityInspector(city, Boolean(unit));
     } else {
-      this.renderTileInspector(tile.key);
+      this.renderTileInspector(tile.key, Boolean(unit));
     }
   }
 
@@ -387,12 +379,11 @@ export class HudController {
       def.abilities.includes('heal_aura') &&
       (healableAllies.length > 0 || unit.hp < unit.maxHp);
 
-    const tabsHtml = hasCityHere
-      ? `<div class="insp-tabs">
-           <button class="insp-tab active" data-tab="unit">⚔️ Unit</button>
-           <button class="insp-tab" data-tab="city">🏰 City</button>
-         </div>`
-      : '';
+    const boardLabel = hasCityHere ? '🏰 City' : '⬡ Board';
+    const tabsHtml = `<div class="insp-tabs">
+         <button class="insp-tab active" data-layer="unit">⚔️ Unit</button>
+         <button class="insp-tab" data-layer="board">${boardLabel}</button>
+       </div>`;
 
     const actions: string[] = [];
     if (canAura) {
@@ -451,8 +442,8 @@ export class HudController {
 
     const tabsHtml = hasUnitHere
       ? `<div class="insp-tabs">
-           <button class="insp-tab" data-tab="unit">⚔️ Unit</button>
-           <button class="insp-tab active" data-tab="city">🏰 City</button>
+           <button class="insp-tab" data-layer="unit">⚔️ Unit</button>
+           <button class="insp-tab active" data-layer="board">🏰 City</button>
          </div>`
       : '';
 
@@ -512,7 +503,7 @@ export class HudController {
     });
   }
 
-  private renderTileInspector(tileKey: string): void {
+  private renderTileInspector(tileKey: string, hasUnitHere = false): void {
     if (!this.engine) return;
     const tile = this.engine.getTile(tileKey)!;
     const ownerCity = tile.ownerCityId ? this.engine.cities.get(tile.ownerCityId) : null;
@@ -566,6 +557,13 @@ export class HudController {
     const roadBadge = tile.hasRoad ? `<span class="chip" style="color:#e7d5b8">🛣️ Road</span>` : '';
     const ruinBadge = tile.hasRuins ? `<span class="chip" style="color:#fde047">✨ Ancient Ruins (Move unit here!)</span>` : '';
 
+    const tabsHtml = hasUnitHere
+      ? `<div class="insp-tabs">
+           <button class="insp-tab" data-layer="unit">⚔️ Unit</button>
+           <button class="insp-tab active" data-layer="board">⬡ Board</button>
+         </div>`
+      : '';
+
     this.inspectorCard.innerHTML = `
       <div class="insp-header">
         <div class="insp-title">
@@ -573,6 +571,7 @@ export class HudController {
           <span class="chip">${defBonus}</span>
           ${ownerCity ? `<span class="chip">${ownerCity.name} Territory</span>` : '<span class="chip">Wilderness</span>'}
         </div>
+        ${tabsHtml}
       </div>
       <div class="stat-chips">${resBadge}${bldBadge}${roadBadge}${ruinBadge}</div>
       ${
@@ -588,6 +587,7 @@ export class HudController {
       }
     `;
 
+    this.bindInspectorTabs();
     document.getElementById('btn-harvest')?.addEventListener('click', () => this.callbacks.onHarvest(tileKey));
     document.getElementById('btn-road')?.addEventListener('click', () => this.callbacks.onBuildRoad(tileKey));
     this.inspectorCard.querySelectorAll<HTMLButtonElement>('.build-btn').forEach((btn) => {
@@ -599,8 +599,7 @@ export class HudController {
     this.inspectorCard.querySelectorAll<HTMLButtonElement>('.insp-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
         sound.click();
-        this.inspectorTab = btn.dataset.tab as 'unit' | 'city';
-        this.renderInspector();
+        this.callbacks.onSelectLayer(btn.dataset.layer as 'unit' | 'board');
       });
     });
   }
