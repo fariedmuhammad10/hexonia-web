@@ -3,6 +3,7 @@ import { TRIBES, UNITS } from '../game/data';
 import { GameEngine } from '../game/engine';
 import { getHellfireTiles, HEX_SIZE, hexCorners, hexKey, hexNeighbors, hexToWorld } from '../game/hex';
 import { BuildingType, City, GameEvent, ResourceType, Tile, TribeId, Unit } from '../game/types';
+import { createDetailedUnitMesh, UnitAnimParts } from './unitModels';
 
 interface FloatingText {
   el: HTMLDivElement;
@@ -72,6 +73,7 @@ export class Scene3D {
 
   private tileMeshes = new Map<string, THREE.Mesh>();
   private unitMeshes = new Map<string, THREE.Group>();
+  private unitAnims: UnitAnimParts[] = [];
   private fogMeshes = new Map<string, THREE.Group>();
   private spinningBlades: THREE.Object3D[] = [];
   private hoveringObjects: Array<{ obj: THREE.Object3D; baseY: number; phase: number; amp: number }> = [];
@@ -249,8 +251,13 @@ export class Scene3D {
     const tile = this.engine.getTile(tileKey)!;
     const { x, z } = hexToWorld(tile.q, tile.r);
     const hasCity = Boolean(this.engine.getCityAt(tileKey));
-    // Courtyard offset when garrisoned inside a city so unit & castle never clip!
-    return new THREE.Vector3(x + (hasCity ? 0.36 : 0), this.tileTopY(tile), z + (hasCity ? 0.3 : 0));
+    const mountainLift = tile.terrain === 'mountain' ? 0.32 : 0;
+    // Courtyard offset when garrisoned inside a city, perched nicely on mountain peaks!
+    return new THREE.Vector3(
+      x + (hasCity ? 0.36 : 0),
+      this.tileTopY(tile) + mountainLift,
+      z + (hasCity ? 0.3 : 0)
+    );
   }
 
   handleEvents(events: GameEvent[]): void {
@@ -406,6 +413,7 @@ export class Scene3D {
     this.clearGroup(this.fogGroup);
     this.tileMeshes.clear();
     this.unitMeshes.clear();
+    this.unitAnims = [];
     this.fogMeshes.clear();
     this.spinningBlades = [];
     this.hoveringObjects = [];
@@ -472,10 +480,11 @@ export class Scene3D {
     for (const unit of this.engine.units.values()) {
       if (!explored.has(unit.tileKey)) continue;
       const pos = this.getUnitWorldPos(unit.tileKey);
-      const uMesh = this.createUnitMesh(unit);
-      uMesh.position.copy(pos);
-      this.unitGroup.add(uMesh);
-      this.unitMeshes.set(unit.id, uMesh);
+      const built = createDetailedUnitMesh(unit);
+      built.group.position.copy(pos);
+      this.unitGroup.add(built.group);
+      this.unitMeshes.set(unit.id, built.group);
+      this.unitAnims.push(built.anim);
       this.createUnitLabel(unit);
     }
 
@@ -1581,6 +1590,23 @@ export class Scene3D {
     const t = this.clock.elapsedTime;
 
     for (const blade of this.spinningBlades) blade.rotation.z -= dt * 1.8;
+
+    // Live 3D Chibi & Guardian animations (breathing, flapping wings, orbiting auras!)
+    for (const ua of this.unitAnims) {
+      if (ua.wingL && ua.wingR) {
+        const flap = Math.sin(t * 5.2 + ua.phase) * 0.42;
+        ua.wingL.rotation.z = 0.2 + flap;
+        ua.wingR.rotation.z = -0.2 - flap;
+      }
+      if (ua.orbitGroup) {
+        ua.orbitGroup.rotation.y += dt * 1.9;
+      }
+      if (ua.bobTarget && ua.bobAmp) {
+        const baseY = ua.bobTarget.userData.baseY ?? ua.bobTarget.position.y;
+        ua.bobTarget.userData.baseY = baseY;
+        ua.bobTarget.position.y = baseY + Math.sin(t * 2.8 + ua.phase) * ua.bobAmp;
+      }
+    }
 
     for (const item of this.hoveringObjects) {
       if (item.obj.parent === this.fogGroup) {
