@@ -174,6 +174,10 @@ export class HudController {
       this.logPanel.classList.toggle('hidden');
       this.renderLog();
     });
+    document.getElementById('btn-music')!.addEventListener('click', (e) => {
+      const muted = sound.toggleMusic();
+      (e.currentTarget as HTMLButtonElement).style.opacity = muted ? '0.45' : '1';
+    });
     document.getElementById('btn-mute')!.addEventListener('click', (e) => {
       sound.muted = !sound.muted;
       (e.currentTarget as HTMLButtonElement).textContent = sound.muted ? '🔇' : '🔊';
