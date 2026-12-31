@@ -100,6 +100,7 @@ const hud = new HudController({
 
 function attachEngine(newEngine: GameEngine, welcomeToast: string): void {
   engine = newEngine;
+  sound.setMusicTheme(engine.humanTribe);
   selectedTileKey = null;
   selectedUnitId = null;
   cycleIndex = 0;
