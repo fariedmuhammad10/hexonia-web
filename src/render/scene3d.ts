@@ -62,6 +62,7 @@ export class Scene3D {
 
   private worldGroup = new THREE.Group();
   private tileGroup = new THREE.Group();
+  private skirtGroup = new THREE.Group();
   private roadGroup = new THREE.Group();
   private borderGroup = new THREE.Group();
   private propGroup = new THREE.Group();
@@ -70,6 +71,9 @@ export class Scene3D {
   private fogGroup = new THREE.Group();
   private highlightGroup = new THREE.Group();
   private fxGroup = new THREE.Group();
+  private terrainBuiltForEngine: GameEngine | null = null;
+  private tilePropSignature = new Map<string, string>();
+  private tilePropObjects = new Map<string, THREE.Object3D>();
 
   private tileMeshes = new Map<string, THREE.Mesh>();
   private unitMeshes = new Map<string, THREE.Group>();
@@ -196,6 +200,7 @@ export class Scene3D {
     this.initAmbientLife();
 
     this.worldGroup.add(
+      this.skirtGroup,
       this.tileGroup,
       this.roadGroup,
       this.borderGroup,
@@ -219,6 +224,8 @@ export class Scene3D {
 
   setEngine(engine: GameEngine): void {
     this.engine = engine;
+    this.terrainBuiltForEngine = null;
+    this.unitFacings.clear();
     this.selectedTileKey = null;
     this.reachableKeys = [];
     this.attackableKeys = [];
@@ -428,31 +435,41 @@ export class Scene3D {
     return 0.25 + tile.elevation * 0.4;
   }
 
-  rebuildAll(): void {
+  /** Builds static 2-layer diorama hex tiles & initial fog clouds ONCE per match (zero per-turn stutter!) */
+  private buildStaticTerrain(): void {
     this.clearGroup(this.tileGroup);
-    this.clearGroup(this.roadGroup);
-    this.clearGroup(this.borderGroup);
+    this.clearGroup(this.skirtGroup);
     this.clearGroup(this.propGroup);
-    this.clearGroup(this.cityGroup);
-    this.clearGroup(this.unitGroup);
     this.clearGroup(this.fogGroup);
     this.tileMeshes.clear();
-    this.unitMeshes.clear();
-    this.unitAnims = [];
     this.fogMeshes.clear();
+    this.tilePropSignature.clear();
+    this.tilePropObjects.clear();
     this.spinningBlades = [];
     this.swayingTrees = [];
     this.foamRings = [];
     this.hoveringObjects = [];
 
-    for (const el of this.cityLabels.values()) el.remove();
-    for (const el of this.unitLabels.values()) el.remove();
-    this.cityLabels.clear();
-    this.unitLabels.clear();
+    const matCache = new Map<string, THREE.MeshStandardMaterial>();
+    const getTileMat = (color: string, isWater: boolean, flat: boolean) => {
+      const k = `${color}|${isWater}|${flat}`;
+      let m = matCache.get(k);
+      if (!m) {
+        m = new THREE.MeshStandardMaterial({
+          color,
+          roughness: isWater ? 0.22 : flat ? 0.9 : 0.72,
+          metalness: isWater ? 0.14 : 0.02,
+          flatShading: flat,
+        });
+        matCache.set(k, m);
+      }
+      return m;
+    };
 
-    const explored = this.engine.humanPlayer.explored;
+    const foamGeo = new THREE.RingGeometry(HEX_SIZE * 0.96, HEX_SIZE * 1.12, 6);
+    foamGeo.rotateX(-Math.PI / 2);
+    foamGeo.rotateY(Math.PI / 6);
 
-    // 1. 2-Layer Tabletop Diorama Hex Tiles & Props
     for (const tile of this.engine.tiles.values()) {
       const { x, z } = hexToWorld(tile.q, tile.r);
       const topY = this.tileTopY(tile);
@@ -460,13 +477,7 @@ export class Scene3D {
       const tileHeight = Math.max(0.18, topY + 0.45);
 
       if (isWater) {
-        const mat = new THREE.MeshStandardMaterial({
-          color: this.getTileColor(tile),
-          roughness: 0.22,
-          metalness: 0.14,
-          flatShading: false,
-        });
-        const mesh = new THREE.Mesh(this.hexGeo, mat);
+        const mesh = new THREE.Mesh(this.hexGeo, getTileMat(this.getTileColor(tile), true, false));
         mesh.scale.set(1, tileHeight / 0.5, 1);
         mesh.position.set(x, topY - tileHeight / 2, z);
         mesh.receiveShadow = true;
@@ -474,24 +485,16 @@ export class Scene3D {
         this.tileGroup.add(mesh);
         this.tileMeshes.set(tile.key, mesh);
       } else {
-        // Warm earthy soil cliff base + vibrant lush top cap (signature Hexonia diorama look!)
         const skirtColor = tile.biome === 'arabis' ? '#c29258' : '#8f6b47';
-        const skirtMat = new THREE.MeshStandardMaterial({ color: skirtColor, roughness: 0.9, flatShading: true });
         const skirtH = Math.max(0.16, tileHeight - 0.12);
-        const skirt = new THREE.Mesh(this.hexGeo, skirtMat);
+        const skirt = new THREE.Mesh(this.hexGeo, getTileMat(skirtColor, false, true));
         skirt.scale.set(0.97, skirtH / 0.5, 0.97);
         skirt.position.set(x, topY - 0.12 - skirtH / 2, z);
         skirt.castShadow = true;
         skirt.receiveShadow = true;
-        this.propGroup.add(skirt);
+        this.skirtGroup.add(skirt);
 
-        const capMat = new THREE.MeshStandardMaterial({
-          color: this.getTileColor(tile),
-          roughness: 0.72,
-          metalness: 0.02,
-          flatShading: false,
-        });
-        const cap = new THREE.Mesh(this.hexGeo, capMat);
+        const cap = new THREE.Mesh(this.hexGeo, getTileMat(this.getTileColor(tile), false, false));
         cap.scale.set(1.01, 0.14 / 0.5, 1.01);
         cap.position.set(x, topY - 0.07, z);
         cap.receiveShadow = true;
@@ -500,28 +503,23 @@ export class Scene3D {
         this.tileGroup.add(cap);
         this.tileMeshes.set(tile.key, cap);
 
-        // Coastal animated white wave foam around land tiles bordering water!
         const touchesWater = hexNeighbors(tile).some((nc) => {
           const nt = this.engine.getTile(hexKey(nc.q, nc.r));
           return !nt || nt.terrain === 'water' || nt.terrain === 'ocean';
         });
-        if (touchesWater && explored.has(tile.key)) {
+        if (touchesWater) {
           const foam = new THREE.Mesh(
-            new THREE.RingGeometry(HEX_SIZE * 0.96, HEX_SIZE * 1.12, 6),
-            new THREE.MeshBasicMaterial({ color: '#e0f7ff', transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false })
+            foamGeo,
+            new THREE.MeshBasicMaterial({ color: '#e0f7ff', transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false })
           );
-          foam.rotation.x = -Math.PI / 2;
-          foam.rotation.z = Math.PI / 6;
           foam.position.set(x, -0.05, z);
-          this.propGroup.add(foam);
+          this.skirtGroup.add(foam);
           this.foamRings.push({ mesh: foam, phase: tile.q * 0.9 + tile.r * 1.4 });
         }
       }
 
-      if (explored.has(tile.key)) {
-        const city = this.engine.getCityAt(tile.key);
-        if (!city) this.buildTileProps(tile, x, topY, z);
-      } else {
+      // Create cloud for unexplored tiles (removed incrementally as explored!)
+      if (!this.engine.humanPlayer.explored.has(tile.key)) {
         const cloud = this.createFogCloud(tile.q, tile.r);
         cloud.position.set(x, topY + 0.95, z);
         this.fogGroup.add(cloud);
@@ -529,13 +527,66 @@ export class Scene3D {
       }
     }
 
-    // 2. Roads
-    this.rebuildRoads();
+    this.terrainBuiltForEngine = this.engine;
+  }
 
-    // 3. Territory Borders
+  rebuildAll(): void {
+    if (this.terrainBuiltForEngine !== this.engine) {
+      this.buildStaticTerrain();
+    }
+
+    const explored = this.engine.humanPlayer.explored;
+
+    // 1. Incrementally clear newly-explored fog clouds & update ONLY changed tile props!
+    for (const tile of this.engine.tiles.values()) {
+      const isExp = explored.has(tile.key);
+      if (isExp) {
+        const cloud = this.fogMeshes.get(tile.key);
+        if (cloud) {
+          this.fogGroup.remove(cloud);
+          this.fogMeshes.delete(tile.key);
+        }
+        const hasCity = Boolean(this.engine.getCityAt(tile.key));
+        const sig = hasCity
+          ? 'city'
+          : `${tile.terrain}|${tile.resource ?? ''}|${tile.building ?? ''}|${tile.hasRuins ? 1 : 0}|${tile.hasRoad ? 1 : 0}`;
+        if (this.tilePropSignature.get(tile.key) !== sig) {
+          const oldObj = this.tilePropObjects.get(tile.key);
+          if (oldObj) {
+            this.propGroup.remove(oldObj);
+            this.tilePropObjects.delete(tile.key);
+          }
+          this.tilePropSignature.set(tile.key, sig);
+          if (!hasCity) {
+            const { x, z } = hexToWorld(tile.q, tile.r);
+            const topY = this.tileTopY(tile);
+            const holder = new THREE.Group();
+            this.buildTilePropsInto(holder, tile, x, topY, z);
+            if (holder.children.length > 0) {
+              this.propGroup.add(holder);
+              this.tilePropObjects.set(tile.key, holder);
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Refresh lightweight dynamic layers (roads, borders, cities, units)
+    this.clearGroup(this.roadGroup);
+    this.clearGroup(this.borderGroup);
+    this.clearGroup(this.cityGroup);
+    this.clearGroup(this.unitGroup);
+    this.unitMeshes.clear();
+    this.unitAnims = [];
+
+    for (const el of this.cityLabels.values()) el.remove();
+    for (const el of this.unitLabels.values()) el.remove();
+    this.cityLabels.clear();
+    this.unitLabels.clear();
+
+    this.rebuildRoads();
     this.rebuildTerritoryBorders();
 
-    // 4. Cities
     for (const city of this.engine.cities.values()) {
       if (!explored.has(city.tileKey)) continue;
       const tile = this.engine.getTile(city.tileKey)!;
@@ -547,7 +598,6 @@ export class Scene3D {
       this.createCityLabel(city);
     }
 
-    // 5. Units (heroic 3/4 default facing + remembers last move/attack facing!)
     for (const unit of this.engine.units.values()) {
       if (!explored.has(unit.tileKey)) continue;
       const pos = this.getUnitWorldPos(unit.tileKey);
@@ -639,7 +689,7 @@ export class Scene3D {
     }
   }
 
-  private buildTileProps(tile: Tile, x: number, topY: number, z: number): void {
+  private buildTilePropsInto(target: THREE.Group, tile: Tile, x: number, topY: number, z: number): void {
     if (tile.terrain === 'mountain') {
       const mGroup = new THREE.Group();
       const bodyColor = tile.biome === 'arabis' ? '#c28f5e' : tile.biome === 'hann' ? '#6c7a76' : '#7b8794';
@@ -666,7 +716,7 @@ export class Scene3D {
         mGroup.add(cap);
       }
       mGroup.position.set(x, topY, z);
-      this.propGroup.add(mGroup);
+      target.add(mGroup);
     }
 
     if (tile.terrain === 'forest') {
@@ -685,7 +735,7 @@ export class Scene3D {
       for (const tp of treePositions) {
         const tree = this.createBiomeTree(tile.biome, tp.s);
         tree.position.set(x + tp.ox, topY, z + tp.oz);
-        this.propGroup.add(tree);
+        target.add(tree);
       }
     }
 
@@ -710,19 +760,19 @@ export class Scene3D {
       rGroup.add(base, p1, p2, gem);
       this.hoveringObjects.push({ obj: gem, baseY: 0.65, phase: tile.q * 1.3 + tile.r, amp: 0.08 });
       rGroup.position.set(x, topY, z);
-      this.propGroup.add(rGroup);
+      target.add(rGroup);
     }
 
     if (tile.resource) {
       const resMesh = this.createResourceMesh(tile.resource, tile.terrain === 'mountain');
       resMesh.position.set(x, topY, z);
-      this.propGroup.add(resMesh);
+      target.add(resMesh);
     }
 
     if (tile.building) {
       const bMesh = this.createBuildingMesh(tile.building);
       bMesh.position.set(x, topY, z);
-      this.propGroup.add(bMesh);
+      target.add(bMesh);
     }
   }
 
