@@ -17,12 +17,17 @@ export interface BuiltUnitMesh {
   anim: UnitAnimParts;
 }
 
-/** Smooth toy-like Hexonia diorama material (soft rounded shading, vibrant satin finish) */
+const materialCache = new Map<string, THREE.MeshStandardMaterial>();
+
+/** Smooth toy-like Hexonia diorama material (cached so WebGL never stalls recompiling!) */
 function clayMat(
   color: string,
   opts: { rough?: number; metal?: number; emissive?: string; emissiveInt?: number; flat?: boolean } = {}
 ): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({
+  const key = `${color}|${opts.rough ?? 0.46}|${opts.metal ?? 0.08}|${opts.emissive ?? ''}|${opts.emissiveInt ?? 0}|${opts.flat ?? false}`;
+  const cached = materialCache.get(key);
+  if (cached) return cached;
+  const m = new THREE.MeshStandardMaterial({
     color,
     flatShading: opts.flat ?? false,
     roughness: opts.rough ?? 0.46,
@@ -30,6 +35,8 @@ function clayMat(
     emissive: opts.emissive ? new THREE.Color(opts.emissive) : undefined,
     emissiveIntensity: opts.emissiveInt ?? 0,
   });
+  materialCache.set(key, m);
+  return m;
 }
 
 /** Soft dark contact shadow disc so every character feels grounded like a tabletop miniature */
