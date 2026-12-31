@@ -1,0 +1,707 @@
+import { BUILDINGS, RESOURCE_INFO, TECH_PATHS, TECHS, TRAINABLE_UNITS, TRIBES, TRIBE_LIST, UNITS } from '../game/data';
+import { GameEngine } from '../game/engine';
+import { sound } from '../game/sound';
+import { BuildingType, CombatPreview, Difficulty, GameConfig, GameMode, MapSize, TechId, UnitTypeId } from '../game/types';
+
+export interface HudCallbacks {
+  onStartGame: (config: GameConfig) => void;
+  onContinueSave: () => void;
+  onEndTurn: () => void;
+  onCycleReadyUnit: () => void;
+  onRotateCamera: (delta: number) => void;
+  onHarvest: (tileKey: string) => void;
+  onBuild: (tileKey: string, bType: BuildingType) => void;
+  onBuildRoad: (tileKey: string) => void;
+  onBuildWall: (cityId: string) => void;
+  onTrain: (cityId: string, unitType: UnitTypeId) => void;
+  onHealUnit: (unitId: string) => void;
+  onCastHealAura: (unitId: string) => void;
+  onResearch: (techId: TechId) => void;
+  onApplyUpgrade: (cityId: string, optionId: string) => void;
+}
+
+export class HudController {
+  private callbacks: HudCallbacks;
+  private engine: GameEngine | null = null;
+  private selectedTileKey: string | null = null;
+  private inspectorTab: 'unit' | 'city' = 'unit';
+
+  private setupConfig: GameConfig = {
+    playerTribe: 'frelia',
+    mapSize: 'normal',
+    difficulty: 'normal',
+    mode: 'domination',
+  };
+
+  private topHud = document.getElementById('top-hud')!;
+  private bottomHud = document.getElementById('bottom-hud')!;
+  private startScreen = document.getElementById('start-screen')!;
+  private techModal = document.getElementById('tech-modal')!;
+  private upgradeModal = document.getElementById('upgrade-modal')!;
+  private gameoverModal = document.getElementById('gameover-modal')!;
+  private leaderboardPanel = document.getElementById('leaderboard-panel')!;
+  private logPanel = document.getElementById('log-panel')!;
+  private inspectorCard = document.getElementById('inspector-card')!;
+  private combatTooltip = document.getElementById('combat-tooltip')!;
+  private toastContainer = document.getElementById('toast-container')!;
+  private continueBtn = document.getElementById('btn-continue-save')!;
+
+  constructor(callbacks: HudCallbacks) {
+    this.callbacks = callbacks;
+    this.initStartScreen();
+    this.bindStaticButtons();
+    this.refreshContinueButton();
+  }
+
+  refreshContinueButton(): void {
+    const saved = GameEngine.loadSavedSummary();
+    if (saved) {
+      const tribe = TRIBES[saved.tribe];
+      this.continueBtn.innerHTML = `
+        <span>▶ CONTINUE SAVED MATCH — ${tribe.name} (Turn ${saved.turn}, ${saved.mode})</span>
+        <span style="font-size:12px;opacity:0.85">Resume →</span>
+      `;
+      this.continueBtn.classList.remove('hidden');
+    } else {
+      this.continueBtn.classList.add('hidden');
+    }
+  }
+
+  private initStartScreen(): void {
+    const grid = document.getElementById('tribe-cards')!;
+    grid.innerHTML = '';
+
+    for (const tribeId of TRIBE_LIST) {
+      const t = TRIBES[tribeId];
+      const g1 = UNITS[t.guardianUnit];
+      const g2 = UNITS[t.secondaryGuardian];
+      const uniq = UNITS[t.uniqueUnit];
+      const startTech = TECHS[t.startingTech];
+      const card = document.createElement('div');
+      card.className = `tribe-card ${tribeId === this.setupConfig.playerTribe ? 'selected' : ''}`;
+      card.dataset.tribe = tribeId;
+      card.innerHTML = `
+        <div class="tribe-stripe" style="background:linear-gradient(90deg, ${t.colors.primary}, ${t.colors.accent})"></div>
+        <h3>${t.name}</h3>
+        <div class="tribe-sub">${t.title}</div>
+        <div class="tribe-desc">${t.description}</div>
+        <div class="tribe-meta">
+          <span>📚 ${startTech.icon} ${startTech.name}</span>
+          <span>⭐ Unique: ${uniq.waterName && uniq.id === 'turtle_ship' ? uniq.waterName : uniq.name}</span>
+          <span>👑 ${g1.name} / ${g2.name}</span>
+        </div>
+      `;
+      card.addEventListener('click', () => {
+        sound.click();
+        this.setupConfig.playerTribe = tribeId;
+        grid.querySelectorAll('.tribe-card').forEach((el) => el.classList.remove('selected'));
+        card.classList.add('selected');
+      });
+      grid.appendChild(card);
+    }
+
+    document.querySelectorAll<HTMLElement>('.seg-group').forEach((group) => {
+      const setting = group.dataset.setting as 'mapSize' | 'difficulty' | 'mode';
+      group.querySelectorAll<HTMLButtonElement>('button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          sound.click();
+          group.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          const val = btn.dataset.val!;
+          if (setting === 'mapSize') this.setupConfig.mapSize = val as MapSize;
+          if (setting === 'difficulty') this.setupConfig.difficulty = val as Difficulty;
+          if (setting === 'mode') this.setupConfig.mode = val as GameMode;
+        });
+      });
+    });
+
+    this.continueBtn.addEventListener('click', () => {
+      sound.levelUp();
+      this.enterGameUi();
+      this.callbacks.onContinueSave();
+    });
+
+    document.getElementById('btn-start-game')!.addEventListener('click', () => {
+      sound.levelUp();
+      this.enterGameUi();
+      this.callbacks.onStartGame({ ...this.setupConfig });
+    });
+
+    document.getElementById('btn-play-again')!.addEventListener('click', () => {
+      sound.click();
+      this.gameoverModal.classList.add('hidden');
+      this.refreshContinueButton();
+      this.startScreen.classList.remove('hidden');
+    });
+  }
+
+  private enterGameUi(): void {
+    this.startScreen.classList.add('hidden');
+    this.gameoverModal.classList.add('hidden');
+    this.topHud.classList.remove('hidden');
+    this.bottomHud.classList.remove('hidden');
+  }
+
+  private bindStaticButtons(): void {
+    document.getElementById('btn-end-turn')!.addEventListener('click', () => {
+      this.callbacks.onEndTurn();
+    });
+    document.getElementById('btn-next-unit')!.addEventListener('click', () => {
+      sound.click();
+      this.callbacks.onCycleReadyUnit();
+    });
+    document.getElementById('btn-rot-l')!.addEventListener('click', () => {
+      this.callbacks.onRotateCamera(-Math.PI / 6);
+    });
+    document.getElementById('btn-rot-r')!.addEventListener('click', () => {
+      this.callbacks.onRotateCamera(Math.PI / 6);
+    });
+    document.getElementById('btn-tech')!.addEventListener('click', () => {
+      sound.click();
+      this.toggleTechModal(true);
+    });
+    document.getElementById('btn-close-tech')!.addEventListener('click', () => {
+      sound.click();
+      this.toggleTechModal(false);
+    });
+    document.getElementById('btn-leaderboard')!.addEventListener('click', () => {
+      sound.click();
+      this.leaderboardPanel.classList.toggle('hidden');
+      this.renderLeaderboard();
+    });
+    document.getElementById('btn-log')!.addEventListener('click', () => {
+      sound.click();
+      this.logPanel.classList.toggle('hidden');
+      this.renderLog();
+    });
+    document.getElementById('btn-mute')!.addEventListener('click', (e) => {
+      sound.muted = !sound.muted;
+      (e.currentTarget as HTMLButtonElement).textContent = sound.muted ? '🔇' : '🔊';
+    });
+    document.getElementById('btn-menu')!.addEventListener('click', () => {
+      sound.click();
+      this.refreshContinueButton();
+      this.startScreen.classList.remove('hidden');
+    });
+  }
+
+  toggleTechModal(open?: boolean): void {
+    const show = open ?? this.techModal.classList.contains('hidden');
+    if (show) {
+      this.techModal.classList.remove('hidden');
+      this.renderTechTree();
+    } else {
+      this.techModal.classList.add('hidden');
+    }
+  }
+
+  isModalOpen(): boolean {
+    return (
+      !this.startScreen.classList.contains('hidden') ||
+      !this.techModal.classList.contains('hidden') ||
+      !this.upgradeModal.classList.contains('hidden') ||
+      !this.gameoverModal.classList.contains('hidden')
+    );
+  }
+
+  bindEngine(engine: GameEngine): void {
+    this.engine = engine;
+    this.selectedTileKey = null;
+    this.refresh();
+  }
+
+  setSelectedTile(tileKey: string | null): void {
+    this.selectedTileKey = tileKey;
+    if (tileKey && this.engine) {
+      const unit = this.engine.getUnitAt(tileKey);
+      const city = this.engine.getCityAt(tileKey);
+      if (unit && !city) this.inspectorTab = 'unit';
+      else if (city && !unit) this.inspectorTab = 'city';
+      else if (unit && city) this.inspectorTab = unit.ownerId === this.engine.humanTribe ? 'unit' : 'city';
+    }
+    this.renderInspector();
+  }
+
+  showToast(message: string): void {
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.textContent = message;
+    this.toastContainer.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transition = 'opacity 0.3s';
+      setTimeout(() => el.remove(), 320);
+    }, 2800);
+  }
+
+  showCombatTooltip(preview: CombatPreview | null, targetName: string, clientX: number, clientY: number): void {
+    if (!preview) {
+      this.combatTooltip.classList.add('hidden');
+      return;
+    }
+    const extras: string[] = [];
+    if (preview.splashTargets.length > 0) extras.push(`💥 Splash +${preview.splashTargets.length}`);
+    if (preview.pierceTargets.length > 0) extras.push(`🔱 Pierce +${preview.pierceTargets.length}`);
+    if (preview.hellfireTargets.length > 0) extras.push(`🔥 Hellfire +${preview.hellfireTargets.length}`);
+    if (preview.knockbackTo) extras.push(`🪨 Knockback`);
+    if (preview.knockbackCrush) extras.push(`🪨 Crush +6`);
+
+    this.combatTooltip.innerHTML = `
+      <div class="ct-title">⚔️ Attack ${targetName}</div>
+      <div class="ct-row">
+        <span>Damage:</span>
+        <span class="${preview.willKill ? 'ct-lethal' : ''}">-${preview.attackerDamage} ${preview.willKill ? '💀 KILL!' : ''}</span>
+      </div>
+      <div class="ct-row">
+        <span>Counter:</span>
+        <span class="${preview.willDie ? 'ct-danger' : ''}">${preview.defenderCounter > 0 ? `-${preview.defenderCounter}` : 'None'}${preview.willDie ? ' ⚠️ LETHAL' : ''}</span>
+      </div>
+      ${preview.defenseMultiplier > 1 ? `<div class="ct-row"><span>Terrain Def:</span><span>${Math.round(preview.defenseMultiplier * 100)}%</span></div>` : ''}
+      ${extras.length ? `<div style="margin-top:4px;color:#fde047;font-weight:700">${extras.join(' • ')}</div>` : ''}
+    `;
+    this.combatTooltip.style.left = `${Math.min(window.innerWidth - 210, clientX + 16)}px`;
+    this.combatTooltip.style.top = `${Math.max(12, clientY - 90)}px`;
+    this.combatTooltip.classList.remove('hidden');
+  }
+
+  refresh(): void {
+    if (!this.engine) return;
+    const hp = this.engine.humanPlayer;
+    const tribe = TRIBES[this.engine.humanTribe];
+
+    const badge = document.getElementById('tribe-badge')!;
+    badge.textContent = `⬡ ${tribe.name}`;
+    badge.style.borderColor = tribe.colors.primary;
+    badge.style.color = tribe.colors.secondary;
+
+    document.getElementById('hud-turn')!.textContent =
+      this.engine.config.mode === 'score' ? `${this.engine.turn}/${this.engine.maxTurns}` : String(this.engine.turn);
+    document.getElementById('hud-gold')!.textContent = String(hp.gold);
+    document.getElementById('hud-income')!.textContent = `(+${this.engine.getIncome(this.engine.humanTribe)})`;
+    document.getElementById('hud-score')!.textContent = String(hp.score);
+
+    const readyUnits = this.engine.getPlayerUnits(this.engine.humanTribe).filter((u) => this.engine!.canUnitAct(u));
+    const endBtn = document.getElementById('btn-end-turn')!;
+    const readySub = document.getElementById('ready-count')!;
+    if (readyUnits.length === 0) {
+      readySub.textContent = 'All units acted';
+      endBtn.classList.add('all-done');
+    } else {
+      readySub.textContent = `${readyUnits.length} unit${readyUnits.length > 1 ? 's' : ''} ready`;
+      endBtn.classList.remove('all-done');
+    }
+
+    this.renderInspector();
+    if (!this.techModal.classList.contains('hidden')) this.renderTechTree();
+    if (!this.leaderboardPanel.classList.contains('hidden')) this.renderLeaderboard();
+    if (!this.logPanel.classList.contains('hidden')) this.renderLog();
+
+    this.checkPendingUpgradeModal();
+    if (this.engine.gameOver) this.renderGameOver();
+  }
+
+  private renderLog(): void {
+    if (!this.engine) return;
+    const rows = document.getElementById('log-rows')!;
+    if (this.engine.turnLog.length === 0) {
+      rows.innerHTML = `<div class="log-entry">No events yet — explore the realm!</div>`;
+      return;
+    }
+    rows.innerHTML = this.engine.turnLog.map((line) => `<div class="log-entry">${line}</div>`).join('');
+  }
+
+  private renderLeaderboard(): void {
+    if (!this.engine) return;
+    const rows = document.getElementById('leaderboard-rows')!;
+    const sorted = [...TRIBE_LIST].sort((a, b) => this.engine!.players[b].score - this.engine!.players[a].score);
+    rows.innerHTML = sorted
+      .map((tid) => {
+        const p = this.engine!.players[tid];
+        const t = TRIBES[tid];
+        const cities = this.engine!.getPlayerCities(tid).length;
+        return `
+          <div class="lb-row ${p.alive ? '' : 'dead'}">
+            <span>
+              <span class="lb-dot" style="background:${t.colors.primary}"></span>
+              <strong>${t.name}</strong>${p.isHuman ? ' (You)' : ''}
+            </span>
+            <span>🏰 ${cities} • <strong>${p.score}</strong></span>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  private renderInspector(): void {
+    if (!this.engine || !this.selectedTileKey) {
+      this.inspectorCard.innerHTML = `
+        <div class="inspector-empty">
+          Click a unit, city, or tile to command your tribe. Drag to pan • Right-drag to rotate • Scroll to zoom • Press <strong>T</strong> for Tech Tree.
+        </div>
+      `;
+      return;
+    }
+
+    const tile = this.engine.getTile(this.selectedTileKey);
+    if (!tile || !this.engine.humanPlayer.explored.has(tile.key)) {
+      this.inspectorCard.innerHTML = `<div class="inspector-empty">☁️ Unexplored clouds — move a unit nearby to reveal this hex.</div>`;
+      return;
+    }
+
+    const unit = this.engine.getUnitAt(tile.key);
+    const city = this.engine.getCityAt(tile.key);
+
+    if (unit && city) {
+      if (this.inspectorTab === 'unit') this.renderUnitInspector(unit, true);
+      else this.renderCityInspector(city, true);
+    } else if (unit) {
+      this.renderUnitInspector(unit, false);
+    } else if (city) {
+      this.renderCityInspector(city, false);
+    } else {
+      this.renderTileInspector(tile.key);
+    }
+  }
+
+  private renderUnitInspector(unit: ReturnType<GameEngine['getUnitAt']>, hasCityHere: boolean): void {
+    if (!unit || !this.engine) return;
+    const def = UNITS[unit.type];
+    const stats = this.engine.getEffectiveStats(unit);
+    const tribe = TRIBES[unit.ownerId];
+    const displayName = unit.isNaval && def.waterName ? def.waterName : def.name;
+    const isMine = unit.ownerId === this.engine.humanTribe;
+    const canHeal = isMine && !unit.hasMoved && !unit.hasAttacked && !unit.justTrained && unit.hp < unit.maxHp;
+    const healableAllies = isMine && def.abilities.includes('heal_aura') ? this.engine.getHealableAllies(unit) : [];
+    const canAura =
+      isMine &&
+      !unit.hasAttacked &&
+      !unit.justTrained &&
+      def.abilities.includes('heal_aura') &&
+      (healableAllies.length > 0 || unit.hp < unit.maxHp);
+
+    const tabsHtml = hasCityHere
+      ? `<div class="insp-tabs">
+           <button class="insp-tab active" data-tab="unit">⚔️ Unit</button>
+           <button class="insp-tab" data-tab="city">🏰 City</button>
+         </div>`
+      : '';
+
+    const actions: string[] = [];
+    if (canAura) {
+      actions.push(`
+        <button class="action-card unique-unit-card" id="btn-heal-aura">
+          <div class="ac-top"><span>✨ Heal Aura</span><span class="ac-cost">AoE</span></div>
+          <div class="ac-desc">Mend ${healableAllies.length} adj. ally (+8 HP)</div>
+        </button>
+      `);
+    }
+    if (canHeal) {
+      actions.push(`
+        <button class="action-card" id="btn-heal-unit">
+          <div class="ac-top"><span>💚 Rest & Heal</span><span class="ac-cost">Free</span></div>
+          <div class="ac-desc">Recover HP this turn</div>
+        </button>
+      `);
+    }
+
+    this.inspectorCard.innerHTML = `
+      <div class="insp-header">
+        <div class="insp-title">
+          <span style="color:${tribe.colors.secondary}">${def.isGuardian ? '👑 ' : def.tribeOnly ? '⭐ ' : ''}${displayName}</span>
+          ${unit.veteran ? '<span class="chip" style="color:#facc15">★ VETERAN</span>' : ''}
+          <span class="chip" style="border-color:${tribe.colors.primary}">${tribe.name}</span>
+        </div>
+        ${tabsHtml}
+      </div>
+      <div class="stat-chips">
+        <span class="chip">❤️ ${unit.hp}/${unit.maxHp}</span>
+        <span class="chip">⚔️ ATK ${stats.attack}</span>
+        <span class="chip">🛡️ DEF ${stats.defense}</span>
+        <span class="chip">↩️ CTR ${stats.counter}</span>
+        <span class="chip">👟 MV ${stats.move}</span>
+        <span class="chip">🎯 RNG ${stats.range}</span>
+        <span class="chip">💀 Kills ${unit.kills}/3</span>
+        ${def.abilities.map((a) => `<span class="chip chip-ability">${a.replace('_', ' ')}</span>`).join('')}
+      </div>
+      <div class="action-strip">
+        ${actions.length ? actions.join('') : `<div class="inspector-empty" style="padding:2px 0">${def.description}</div>`}
+      </div>
+    `;
+
+    this.bindInspectorTabs();
+    document.getElementById('btn-heal-unit')?.addEventListener('click', () => this.callbacks.onHealUnit(unit.id));
+    document.getElementById('btn-heal-aura')?.addEventListener('click', () => this.callbacks.onCastHealAura(unit.id));
+  }
+
+  private renderCityInspector(city: NonNullable<ReturnType<GameEngine['getCityAt']>>, hasUnitHere: boolean): void {
+    if (!this.engine) return;
+    const isMine = city.ownerId === this.engine.humanTribe;
+    const ownerLabel = city.ownerId ? TRIBES[city.ownerId].name : 'Neutral Village';
+    const ownerColor = city.ownerId ? TRIBES[city.ownerId].colors.secondary : '#94a3b8';
+    const pop = this.engine.getCityPopCount(city.id);
+    const popCap = this.engine.getCityPopCap(city);
+
+    const tabsHtml = hasUnitHere
+      ? `<div class="insp-tabs">
+           <button class="insp-tab" data-tab="unit">⚔️ Unit</button>
+           <button class="insp-tab active" data-tab="city">🏰 City</button>
+         </div>`
+      : '';
+
+    let actionsHtml = '';
+    if (isMine) {
+      const canWall = this.engine.humanPlayer.techs.has('city_wall') && !city.hasWall;
+      const wallBtn = canWall
+        ? `<button class="action-card" id="btn-build-wall" ${this.engine.humanPlayer.gold < 6 ? 'disabled' : ''}>
+             <div class="ac-top"><span>🏰 City Wall</span><span class="ac-cost">6🪙</span></div>
+             <div class="ac-desc">+60% Def & +1 Dev</div>
+           </button>`
+        : '';
+
+      const unitCards = TRAINABLE_UNITS.map((uType) => {
+        const def = UNITS[uType];
+        if (def.tribeOnly && def.tribeOnly !== this.engine!.humanTribe) return '';
+        const unlocked = !def.tech || this.engine!.humanPlayer.techs.has(def.tech);
+        if (!unlocked) return '';
+        const check = this.engine!.canTrainUnit(this.engine!.humanTribe, city.id, uType);
+        const label = def.tribeOnly ? `⭐ ${def.id === 'turtle_ship' ? 'Turtle Ship' : def.name}` : def.name;
+        return `
+          <button class="action-card train-btn ${def.tribeOnly ? 'unique-unit-card' : ''}" data-unit="${uType}" ${check.ok ? '' : 'disabled'}>
+            <div class="ac-top"><span>${label}</span><span class="ac-cost">${def.cost}🪙</span></div>
+            <div class="ac-desc">${check.ok ? `ATK ${def.stats.attack} • DEF ${def.stats.defense} • HP ${def.stats.hp}` : check.reason}</div>
+          </button>
+        `;
+      }).join('');
+
+      actionsHtml = `<div class="action-strip">${wallBtn}${unitCards}</div>`;
+    } else {
+      actionsHtml = `<div class="inspector-empty">Move a unit onto this ${city.ownerId ? 'enemy city' : 'neutral village'} and hold for 1 turn to capture it!</div>`;
+    }
+
+    this.inspectorCard.innerHTML = `
+      <div class="insp-header">
+        <div class="insp-title">
+          <span style="color:${ownerColor}">🏰 ${city.isCapital ? '★ ' : ''}${city.name}</span>
+          <span class="chip">${ownerLabel}</span>
+          ${city.hasWall ? '<span class="chip" style="color:#7dd3fc">🛡️ Walled</span>' : ''}
+          ${city.ownerId && !city.isCapital && city.connectedToCapital ? '<span class="chip" style="color:#4ade80">🔗 Trade Linked</span>' : ''}
+        </div>
+        ${tabsHtml}
+      </div>
+      <div class="stat-chips">
+        <span class="chip">⭐ Level ${city.level}</span>
+        <span class="chip">📈 Dev ${city.devPoints}/${city.devNeeded}</span>
+        ${city.ownerId ? `<span class="chip">👥 Pop ${pop}/${popCap}</span>` : ''}
+        ${city.ownerId ? `<span class="chip">🪙 +${(city.isCapital ? 1 : 0) + city.level + city.goldBonus}/turn</span>` : ''}
+      </div>
+      ${actionsHtml}
+    `;
+
+    this.bindInspectorTabs();
+    document.getElementById('btn-build-wall')?.addEventListener('click', () => this.callbacks.onBuildWall(city.id));
+    this.inspectorCard.querySelectorAll<HTMLButtonElement>('.train-btn').forEach((btn) => {
+      btn.addEventListener('click', () => this.callbacks.onTrain(city.id, btn.dataset.unit as UnitTypeId));
+    });
+  }
+
+  private renderTileInspector(tileKey: string): void {
+    if (!this.engine) return;
+    const tile = this.engine.getTile(tileKey)!;
+    const ownerCity = tile.ownerCityId ? this.engine.cities.get(tile.ownerCityId) : null;
+    const isMyTerritory = ownerCity?.ownerId === this.engine.humanTribe;
+    const terrainLabel = tile.terrain.charAt(0).toUpperCase() + tile.terrain.slice(1);
+    const defBonus = tile.terrain === 'mountain' ? '+40% Def' : tile.terrain === 'forest' ? '+20% Def' : 'Standard';
+
+    const buttons: string[] = [];
+
+    if (isMyTerritory && tile.resource) {
+      const resInfo = RESOURCE_INFO[tile.resource];
+      const check = this.engine.canHarvest(this.engine.humanTribe, tileKey);
+      buttons.push(`
+        <button class="action-card" id="btn-harvest" ${check.ok ? '' : 'disabled'}>
+          <div class="ac-top"><span>${resInfo.icon} Harvest ${resInfo.name}</span><span class="ac-cost">${check.cost}🪙</span></div>
+          <div class="ac-desc">${check.ok ? '+1 Dev to ' + ownerCity!.name : check.reason}</div>
+        </button>
+      `);
+    }
+
+    // Build Road option on plain/forest!
+    if ((tile.terrain === 'plain' || tile.terrain === 'forest') && !tile.hasRoad) {
+      const roadCheck = this.engine.canBuildRoad(this.engine.humanTribe, tileKey);
+      if (roadCheck.ok || roadCheck.reason === 'Need 3 Gold') {
+        buttons.push(`
+          <button class="action-card" id="btn-road" ${roadCheck.ok ? '' : 'disabled'}>
+            <div class="ac-top"><span>🛣️ Build Road</span><span class="ac-cost">${roadCheck.cost}🪙</span></div>
+            <div class="ac-desc">${roadCheck.ok ? '2x Move & Trade Routes' : roadCheck.reason}</div>
+          </button>
+        `);
+      }
+    }
+
+    if (isMyTerritory && !tile.building) {
+      for (const bType of Object.keys(BUILDINGS) as BuildingType[]) {
+        const bDef = BUILDINGS[bType];
+        if (!bDef.allowedTerrains.includes(tile.terrain)) continue;
+        if (!this.engine.humanPlayer.techs.has(bDef.tech)) continue;
+        const check = this.engine.canBuild(this.engine.humanTribe, tileKey, bType);
+        buttons.push(`
+          <button class="action-card build-btn" data-building="${bType}" ${check.ok ? '' : 'disabled'}>
+            <div class="ac-top"><span>🏗️ ${bDef.name}</span><span class="ac-cost">${bDef.cost}🪙</span></div>
+            <div class="ac-desc">${check.ok ? `+${check.devGain} Dev to ${ownerCity!.name}` : check.reason}</div>
+          </button>
+        `);
+      }
+    }
+
+    const resBadge = tile.resource ? `<span class="chip">${RESOURCE_INFO[tile.resource].icon} ${RESOURCE_INFO[tile.resource].name}</span>` : '';
+    const bldBadge = tile.building ? `<span class="chip" style="color:#4ade80">🏗️ ${BUILDINGS[tile.building].name}</span>` : '';
+    const roadBadge = tile.hasRoad ? `<span class="chip" style="color:#e7d5b8">🛣️ Road</span>` : '';
+    const ruinBadge = tile.hasRuins ? `<span class="chip" style="color:#fde047">✨ Ancient Ruins (Move unit here!)</span>` : '';
+
+    this.inspectorCard.innerHTML = `
+      <div class="insp-header">
+        <div class="insp-title">
+          <span>⬡ ${terrainLabel}</span>
+          <span class="chip">${defBonus}</span>
+          ${ownerCity ? `<span class="chip">${ownerCity.name} Territory</span>` : '<span class="chip">Wilderness</span>'}
+        </div>
+      </div>
+      <div class="stat-chips">${resBadge}${bldBadge}${roadBadge}${ruinBadge}</div>
+      ${
+        buttons.length > 0
+          ? `<div class="action-strip">${buttons.join('')}</div>`
+          : `<div class="inspector-empty">${
+              isMyTerritory
+                ? tile.resource
+                  ? `Research ${TECHS[tile.resource as TechId]?.name ?? 'tech'} to harvest this resource, or unlock buildings in the Tech Tree.`
+                  : 'Research building techs in the Tech Tree to develop this tile.'
+                : 'Capture nearby cities or expand borders to develop this tile.'
+            }</div>`
+      }
+    `;
+
+    document.getElementById('btn-harvest')?.addEventListener('click', () => this.callbacks.onHarvest(tileKey));
+    document.getElementById('btn-road')?.addEventListener('click', () => this.callbacks.onBuildRoad(tileKey));
+    this.inspectorCard.querySelectorAll<HTMLButtonElement>('.build-btn').forEach((btn) => {
+      btn.addEventListener('click', () => this.callbacks.onBuild(tileKey, btn.dataset.building as BuildingType));
+    });
+  }
+
+  private bindInspectorTabs(): void {
+    this.inspectorCard.querySelectorAll<HTMLButtonElement>('.insp-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        sound.click();
+        this.inspectorTab = btn.dataset.tab as 'unit' | 'city';
+        this.renderInspector();
+      });
+    });
+  }
+
+  private renderTechTree(): void {
+    if (!this.engine) return;
+    const p = this.engine.humanPlayer;
+    document.getElementById('tech-gold')!.textContent = String(p.gold);
+
+    const grid = document.getElementById('tech-tree-grid')!;
+    grid.innerHTML = '';
+
+    for (const path of TECH_PATHS) {
+      const row = document.createElement('div');
+      row.className = 'tech-path-row';
+
+      const label = document.createElement('div');
+      label.className = 'tech-path-label';
+      label.style.borderColor = path.color;
+      label.style.color = path.color;
+      label.textContent = path.name;
+      row.appendChild(label);
+
+      for (const techId of path.techs) {
+        const tech = TECHS[techId];
+        const owned = p.techs.has(techId);
+        const prereqMet = !tech.prereq || p.techs.has(tech.prereq);
+        const cost = this.engine.getTechCost(this.engine.humanTribe, techId);
+        const affordable = prereqMet && !owned && p.gold >= cost;
+
+        const btn = document.createElement('button');
+        btn.className = `tech-node ${owned ? 'owned' : affordable ? 'available' : 'locked'}`;
+        btn.disabled = !affordable;
+        btn.innerHTML = `
+          <div class="tn-head"><span>${tech.icon} ${tech.name}</span></div>
+          <div class="tn-desc">${tech.description}</div>
+          <div class="tn-cost">${owned ? '✓ Unlocked' : `${cost} 🪙`}</div>
+        `;
+        if (affordable) {
+          btn.addEventListener('click', () => this.callbacks.onResearch(techId));
+        }
+        row.appendChild(btn);
+      }
+      grid.appendChild(row);
+    }
+  }
+
+  private checkPendingUpgradeModal(): void {
+    if (!this.engine || this.engine.gameOver) return;
+    const choice = this.engine.getNextPendingUpgrade(this.engine.humanTribe);
+    if (!choice) {
+      this.upgradeModal.classList.add('hidden');
+      return;
+    }
+
+    const city = this.engine.cities.get(choice.cityId)!;
+    document.getElementById('upgrade-title')!.textContent = choice.isGuardian
+      ? `👑 ${city.name} Level ${choice.level} — CHOOSE YOUR GUARDIAN!`
+      : `🏰 ${city.name} reached Level ${choice.level}!`;
+    document.getElementById('upgrade-sub')!.textContent = choice.isGuardian
+      ? 'Select which legendary tribe Guardian to summon into battle:'
+      : 'Choose a development reward for this city:';
+
+    const opts = document.getElementById('upgrade-options')!;
+    const cardCls = choice.isGuardian ? 'upgrade-card guardian-card' : 'upgrade-card';
+    opts.innerHTML = `
+      <button class="${cardCls}" data-opt="${choice.optionA.id}">
+        <div class="uc-icon">${choice.optionA.icon}</div>
+        <div class="uc-label">${choice.optionA.label}</div>
+        <div class="uc-desc">${choice.optionA.desc}</div>
+      </button>
+      <button class="${cardCls}" data-opt="${choice.optionB.id}">
+        <div class="uc-icon">${choice.optionB.icon}</div>
+        <div class="uc-label">${choice.optionB.label}</div>
+        <div class="uc-desc">${choice.optionB.desc}</div>
+      </button>
+    `;
+
+    opts.querySelectorAll<HTMLButtonElement>('.upgrade-card').forEach((btn) => {
+      btn.addEventListener('click', () => this.callbacks.onApplyUpgrade(choice.cityId, btn.dataset.opt!));
+    });
+
+    this.upgradeModal.classList.remove('hidden');
+  }
+
+  private renderGameOver(): void {
+    if (!this.engine) return;
+    const isWin = this.engine.winner === this.engine.humanTribe;
+    document.getElementById('gameover-icon')!.textContent = isWin ? '🏆' : '💀';
+    document.getElementById('gameover-title')!.textContent = isWin ? 'GLORIOUS VICTORY!' : 'DEFEAT';
+    document.getElementById('gameover-msg')!.textContent = isWin
+      ? `${TRIBES[this.engine.humanTribe].name} reigns supreme on Turn ${this.engine.turn}!`
+      : `${this.engine.winner ? TRIBES[this.engine.winner].name : 'Rivals'} claimed the realm.`;
+
+    const standings = document.getElementById('gameover-standings')!;
+    const sorted = [...TRIBE_LIST].sort((a, b) => this.engine!.players[b].score - this.engine!.players[a].score);
+    standings.innerHTML = sorted
+      .map((tid, idx) => {
+        const p = this.engine!.players[tid];
+        const t = TRIBES[tid];
+        return `
+          <div class="lb-row ${p.alive ? '' : 'dead'}">
+            <span>#${idx + 1} <span class="lb-dot" style="background:${t.colors.primary}"></span><strong>${t.name}</strong>${p.isHuman ? ' (You)' : ''}</span>
+            <span><strong>${p.score} pts</strong></span>
+          </div>
+        `;
+      })
+      .join('');
+
+    this.gameoverModal.classList.remove('hidden');
+  }
+}

@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HEXONIA: Reborn v2 — 4 Tribes 3D Strategy</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <!-- 3D Canvas Container -->
+      <div id="viewport"></div>
+
+      <!-- Top HUD Bar -->
+      <header id="top-hud" class="hidden">
+        <div class="hud-left">
+          <div id="tribe-badge" class="pill tribe-pill"></div>
+          <div class="pill stat-pill">
+            <span class="pill-label">TURN</span>
+            <span id="hud-turn" class="pill-val">1</span>
+          </div>
+          <div class="pill stat-pill gold-pill">
+            <span class="pill-icon">🪙</span>
+            <span id="hud-gold" class="pill-val">5</span>
+            <span id="hud-income" class="pill-sub">(+2)</span>
+          </div>
+          <div class="pill stat-pill clickable" id="btn-leaderboard" title="View Tribe Standings">
+            <span class="pill-icon">🏆</span>
+            <span id="hud-score" class="pill-val">0</span>
+          </div>
+        </div>
+
+        <div class="hud-right">
+          <button id="btn-tech" class="btn btn-primary">📚 Tech Tree <kbd>T</kbd></button>
+          <button id="btn-next-unit" class="btn btn-secondary" title="Cycle ready unit (Tab)">🧭 Next Unit</button>
+          <button id="btn-log" class="btn btn-secondary" title="Toggle Battle Log">📜 Log</button>
+          <button id="btn-rot-l" class="btn btn-icon" title="Rotate Left (Q)">↺</button>
+          <button id="btn-rot-r" class="btn btn-icon" title="Rotate Right (E)">↻</button>
+          <button id="btn-mute" class="btn btn-icon" title="Toggle Sound">🔊</button>
+          <button id="btn-menu" class="btn btn-icon" title="New Game Menu">⚙️</button>
+        </div>
+      </header>
+
+      <!-- Leaderboard Popover -->
+      <div id="leaderboard-panel" class="popover hidden">
+        <h3>Tribe Standings</h3>
+        <div id="leaderboard-rows"></div>
+      </div>
+
+      <!-- Battle / Event Log Popover -->
+      <div id="log-panel" class="popover popover-right hidden">
+        <h3>Chronicle Log</h3>
+        <div id="log-rows" class="log-rows"></div>
+      </div>
+
+      <!-- Toast Notifications -->
+      <div id="toast-container"></div>
+
+      <!-- Combat Preview Tooltip -->
+      <div id="combat-tooltip" class="hidden"></div>
+
+      <!-- Bottom HUD Bar -->
+      <footer id="bottom-hud" class="hidden">
+        <div id="inspector-card" class="inspector-card">
+          <div class="inspector-empty">
+            Click a unit, city, or tile to command your tribe. Drag to pan • Right-drag to rotate • Scroll to zoom.
+          </div>
+        </div>
+
+        <div class="right-dock">
+          <div class="minimap-shell" title="Click or drag to jump camera">
+            <canvas id="minimap-canvas" width="164" height="164"></canvas>
+          </div>
+          <button id="btn-end-turn" class="btn-end-turn">
+            <span class="end-turn-title">END TURN</span>
+            <span id="ready-count" class="end-turn-sub">2 units ready</span>
+          </button>
+        </div>
+      </footer>
+
+      <!-- Start / Tribe Selection Screen -->
+      <div id="start-screen" class="modal-backdrop">
+        <div class="start-modal">
+          <div class="brand-header">
+            <div class="brand-hex">⬡</div>
+            <div>
+              <h1>HEXONIA <span>REBORN</span></h1>
+              <p class="subtitle">Low-Poly 3D Turn-Based 4X Strategy • v2.0 Unique Units, Dual Guardians & Trade Roads</p>
+            </div>
+          </div>
+
+          <button id="btn-continue-save" class="btn-continue hidden"></button>
+
+          <div class="section-label">CHOOSE YOUR TRIBE</div>
+          <div id="tribe-cards" class="tribe-grid"></div>
+
+          <div class="config-row">
+            <div class="config-group">
+              <label>MAP SIZE</label>
+              <div class="seg-group" data-setting="mapSize">
+                <button data-val="small">Small</button>
+                <button data-val="normal" class="active">Normal</button>
+                <button data-val="large">Large</button>
+              </div>
+            </div>
+            <div class="config-group">
+              <label>DIFFICULTY</label>
+              <div class="seg-group" data-setting="difficulty">
+                <button data-val="easy">Easy</button>
+                <button data-val="normal" class="active">Normal</button>
+                <button data-val="hard">Hard</button>
+              </div>
+            </div>
+            <div class="config-group">
+              <label>VICTORY MODE</label>
+              <div class="seg-group" data-setting="mode">
+                <button data-val="domination" class="active">Domination</button>
+                <button data-val="score">30-Turn Score</button>
+              </div>
+            </div>
+          </div>
+
+          <button id="btn-start-game" class="btn-launch">⚔️ START NEW CONQUEST</button>
+        </div>
+      </div>
+
+      <!-- Tech Tree Modal -->
+      <div id="tech-modal" class="modal-backdrop hidden">
+        <div class="tech-window">
+          <div class="modal-header">
+            <div>
+              <h2>📚 Technology Tree</h2>
+              <p class="modal-sub">Unlock resources, buildings, generic & tribe-unique units, sailing, and masteries.</p>
+            </div>
+            <div class="tech-header-right">
+              <div class="pill gold-pill">🪙 <span id="tech-gold">0</span></div>
+              <button id="btn-close-tech" class="btn btn-secondary">✕ Close</button>
+            </div>
+          </div>
+          <div id="tech-tree-grid" class="tech-grid"></div>
+        </div>
+      </div>
+
+      <!-- City Upgrade Modal -->
+      <div id="upgrade-modal" class="modal-backdrop hidden">
+        <div class="upgrade-window">
+          <div class="upgrade-crown">🏰</div>
+          <h2 id="upgrade-title">City Level Up!</h2>
+          <p id="upgrade-sub" class="modal-sub">Choose your city's development reward:</p>
+          <div id="upgrade-options" class="upgrade-options"></div>
+        </div>
+      </div>
+
+      <!-- Game Over Modal -->
+      <div id="gameover-modal" class="modal-backdrop hidden">
+        <div class="gameover-window">
+          <div id="gameover-icon" class="gameover-icon">🏆</div>
+          <h2 id="gameover-title">VICTORY!</h2>
+          <p id="gameover-msg" class="modal-sub"></p>
+          <div id="gameover-standings" class="gameover-standings"></div>
+          <button id="btn-play-again" class="btn-launch">🔄 PLAY AGAIN</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
