@@ -128,8 +128,8 @@ export interface TechDef {
   id: TechId;
   name: string;
   path: TechPath;
-  tier: number; // 1..6
-  prereq: TechId | null;
+  tier: number; // 1..4 (col 1 root, col 2, col 3, col 4 mastery)
+  prereqs: TechId[];
   baseCost: number;
   description: string;
   icon: string;
