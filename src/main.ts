@@ -11,6 +11,7 @@ let engine: GameEngine | null = null;
 let scene3d: Scene3D | null = null;
 let selectedTileKey: string | null = null;
 let selectedUnitId: string | null = null;
+let selectionLayer: 'unit' | 'board' = 'unit';
 let cycleIndex = 0;
 
 const viewport = document.getElementById('viewport')!;
@@ -96,6 +97,17 @@ const hud = new HudController({
       else sound.levelUp();
     }
   },
+  onSelectLayer(layer: 'unit' | 'board') {
+    if (!engine || !selectedTileKey) return;
+    selectionLayer = layer;
+    if (layer === 'unit') {
+      const unit = engine.getUnitAt(selectedTileKey);
+      selectedUnitId = unit && unit.ownerId === engine.humanTribe ? unit.id : null;
+    } else {
+      selectedUnitId = null;
+    }
+    syncSelectionHighlights();
+  },
 });
 
 function attachEngine(newEngine: GameEngine, welcomeToast: string): void {
@@ -153,19 +165,23 @@ function processSoundAndToasts(events: GameEvent[]): void {
 function clearSelection(): void {
   selectedTileKey = null;
   selectedUnitId = null;
+  selectionLayer = 'unit';
   scene3d?.setSelection(null, [], []);
-  hud.setSelectedTile(null);
+  hud.setSelectedTile(null, 'board');
   hud.showCombatTooltip(null, '', 0, 0);
 }
 
 function syncSelectionHighlights(): void {
   if (!engine || !scene3d) return;
-  if (selectedUnitId && !engine.units.has(selectedUnitId)) selectedUnitId = null;
+  if (selectedUnitId && !engine.units.has(selectedUnitId)) {
+    selectedUnitId = null;
+    selectionLayer = 'board';
+  }
 
   let reachable: string[] = [];
   let attackable: string[] = [];
 
-  if (selectedUnitId) {
+  if (selectedUnitId && selectionLayer === 'unit') {
     const unit = engine.units.get(selectedUnitId);
     if (unit && unit.ownerId === engine.humanTribe) {
       selectedTileKey = unit.tileKey;
@@ -175,21 +191,41 @@ function syncSelectionHighlights(): void {
   }
 
   scene3d.setSelection(selectedTileKey, reachable, attackable);
-  hud.setSelectedTile(selectedTileKey);
+  hud.setSelectedTile(selectedTileKey, selectionLayer);
 }
 
-function selectTile(tileKey: string): void {
+function selectTile(tileKey: string, allowToggle = false): void {
   if (!engine) return;
-  selectedTileKey = tileKey;
   const unit = engine.getUnitAt(tileKey);
-  selectedUnitId = unit && unit.ownerId === engine.humanTribe ? unit.id : null;
+
+  // Authentic Hexonia behavior: tapping the SAME hex a 2nd time toggles between Unit <-> City/Board underneath!
+  if (allowToggle && selectedTileKey === tileKey && unit) {
+    if (selectionLayer === 'unit') {
+      selectionLayer = 'board';
+      selectedUnitId = null;
+    } else {
+      selectionLayer = 'unit';
+      selectedUnitId = unit.ownerId === engine.humanTribe ? unit.id : null;
+    }
+    syncSelectionHighlights();
+    return;
+  }
+
+  selectedTileKey = tileKey;
+  if (unit) {
+    selectionLayer = 'unit';
+    selectedUnitId = unit.ownerId === engine.humanTribe ? unit.id : null;
+  } else {
+    selectionLayer = 'board';
+    selectedUnitId = null;
+  }
   syncSelectionHighlights();
 }
 
 function handleTileClick(tileKey: string): void {
   if (!engine || hud.isModalOpen()) return;
 
-  if (selectedUnitId) {
+  if (selectedUnitId && selectionLayer === 'unit') {
     const activeUnit = engine.units.get(selectedUnitId);
     if (activeUnit && activeUnit.ownerId === engine.humanTribe) {
       if (engine.getAttackableTiles(activeUnit).includes(tileKey)) {
@@ -207,7 +243,7 @@ function handleTileClick(tileKey: string): void {
   }
 
   sound.click();
-  selectTile(tileKey);
+  selectTile(tileKey, true);
 }
 
 function handleTileHover(tileKey: string | null, clientX: number, clientY: number): void {
