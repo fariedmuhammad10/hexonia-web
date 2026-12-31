@@ -74,8 +74,13 @@ export class Scene3D {
   private tileMeshes = new Map<string, THREE.Mesh>();
   private unitMeshes = new Map<string, THREE.Group>();
   private unitAnims: UnitAnimParts[] = [];
+  private unitFacings = new Map<string, number>();
   private fogMeshes = new Map<string, THREE.Group>();
   private spinningBlades: THREE.Object3D[] = [];
+  private swayingTrees: Array<{ obj: THREE.Object3D; phase: number }> = [];
+  private foamRings: Array<{ mesh: THREE.Mesh; phase: number }> = [];
+  private ambientBirds: Array<{ root: THREE.Group; wingL: THREE.Mesh; wingR: THREE.Mesh; angle: number; radius: number; height: number; speed: number }> = [];
+  private ambientMotes: Array<{ mesh: THREE.Mesh; baseX: number; baseY: number; baseZ: number; phase: number }> = [];
   private hoveringObjects: Array<{ obj: THREE.Object3D; baseY: number; phase: number; amp: number }> = [];
 
   private cityLabels = new Map<string, HTMLDivElement>();
@@ -137,8 +142,8 @@ export class Scene3D {
     this.container.appendChild(this.labelLayer);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#8ad8f0');
-    this.scene.fog = new THREE.Fog('#9be0f5', 26, 62);
+    this.scene.background = new THREE.Color('#9ce2f8');
+    this.scene.fog = new THREE.Fog('#b2ebfb', 28, 66);
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
@@ -150,14 +155,15 @@ export class Scene3D {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.12;
     container.appendChild(this.renderer.domElement);
 
-    const hemi = new THREE.HemisphereLight('#e6f7ff', '#3a6b7c', 1.05);
+    // Warm Hexonia golden-hour diorama lighting
+    const hemi = new THREE.HemisphereLight('#fff9eb', '#4aa8a0', 1.18);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight('#fff6df', 1.65);
-    sun.position.set(16, 28, 14);
+    const sun = new THREE.DirectionalLight('#fff2cf', 1.82);
+    sun.position.set(16, 28, 16);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 2;
@@ -170,22 +176,24 @@ export class Scene3D {
     sun.shadow.bias = -0.0005;
     this.scene.add(sun);
 
-    const rim = new THREE.DirectionalLight('#7dd3fc', 0.4);
-    rim.position.set(-18, 10, -16);
+    const rim = new THREE.DirectionalLight('#7ce8ff', 0.48);
+    rim.position.set(-18, 12, -16);
     this.scene.add(rim);
 
-    const oceanGeo = new THREE.PlaneGeometry(160, 160, 24, 24);
+    const oceanGeo = new THREE.PlaneGeometry(170, 170, 28, 28);
     oceanGeo.rotateX(-Math.PI / 2);
     const oceanMat = new THREE.MeshStandardMaterial({
-      color: '#1b85b8',
-      roughness: 0.32,
-      metalness: 0.12,
-      flatShading: true,
+      color: '#1f9cd4',
+      roughness: 0.24,
+      metalness: 0.14,
+      flatShading: false,
     });
     this.waterPlane = new THREE.Mesh(oceanGeo, oceanMat);
-    this.waterPlane.position.y = -0.25;
+    this.waterPlane.position.y = -0.24;
     this.waterPlane.receiveShadow = true;
     this.scene.add(this.waterPlane);
+
+    this.initAmbientLife();
 
     this.worldGroup.add(
       this.tileGroup,
@@ -264,27 +272,44 @@ export class Scene3D {
     const explored = this.engine.humanPlayer.explored;
     for (const ev of events) {
       if (ev.type === 'move' && ev.unitId && ev.fromKey && ev.toKey) {
+        const fromPos = this.getUnitWorldPos(ev.fromKey);
+        const toPos = this.getUnitWorldPos(ev.toKey);
+        const yaw = Math.atan2(toPos.x - fromPos.x, toPos.z - fromPos.z);
+        this.unitFacings.set(ev.unitId, yaw);
+        const movedMesh = this.unitMeshes.get(ev.unitId);
+        if (movedMesh) movedMesh.rotation.y = yaw;
+
         if (explored.has(ev.toKey)) {
           this.moveAnims.push({
             unitId: ev.unitId,
-            from: this.getUnitWorldPos(ev.fromKey),
-            to: this.getUnitWorldPos(ev.toKey),
+            from: fromPos,
+            to: toPos,
             t: 0,
-            duration: 0.24,
+            duration: 0.26,
           });
         }
       } else if (ev.type === 'projectile' && ev.fromKey && ev.toKey) {
+        if (ev.unitId) {
+          const fp = this.getUnitWorldPos(ev.fromKey);
+          const tp = this.getUnitWorldPos(ev.toKey);
+          const yaw = Math.atan2(tp.x - fp.x, tp.z - fp.z);
+          this.unitFacings.set(ev.unitId, yaw);
+          const m = this.unitMeshes.get(ev.unitId);
+          if (m) m.rotation.y = yaw;
+        }
         if (explored.has(ev.fromKey) || explored.has(ev.toKey)) {
           this.spawnProjectile(ev.fromKey, ev.toKey, ev.unitType);
         }
       } else if (ev.type === 'attack' && ev.toKey && ev.damage) {
         if (explored.has(ev.toKey)) {
           const toPos = this.getUnitWorldPos(ev.toKey);
-          this.spawnFloatingText(`-${ev.damage}`, toPos.clone().add(new THREE.Vector3(0, 1.15, 0)), '#ff5555');
-          this.spawnBurst(toPos.clone().add(new THREE.Vector3(0, 0.5, 0)), '#ff7043', 10);
-          // Melee lunge animation if attacker still exists and is close
+          this.spawnFloatingText(`-${ev.damage}`, toPos.clone().add(new THREE.Vector3(0, 1.38, 0)), '#ff5555');
+          this.spawnBurst(toPos.clone().add(new THREE.Vector3(0, 0.55, 0)), '#ff7043', 10);
           if (ev.unitId && ev.fromKey && this.unitMeshes.has(ev.unitId)) {
             const fromPos = this.getUnitWorldPos(ev.fromKey);
+            const yaw = Math.atan2(toPos.x - fromPos.x, toPos.z - fromPos.z);
+            this.unitFacings.set(ev.unitId, yaw);
+            this.unitMeshes.get(ev.unitId)!.rotation.y = yaw;
             if (fromPos.distanceTo(toPos) < HEX_SIZE * 2.3) {
               this.lungeAnims.push({
                 unitId: ev.unitId,
@@ -416,6 +441,8 @@ export class Scene3D {
     this.unitAnims = [];
     this.fogMeshes.clear();
     this.spinningBlades = [];
+    this.swayingTrees = [];
+    this.foamRings = [];
     this.hoveringObjects = [];
 
     for (const el of this.cityLabels.values()) el.remove();
@@ -425,27 +452,71 @@ export class Scene3D {
 
     const explored = this.engine.humanPlayer.explored;
 
-    // 1. Hex Tiles & Props
+    // 1. 2-Layer Tabletop Diorama Hex Tiles & Props
     for (const tile of this.engine.tiles.values()) {
       const { x, z } = hexToWorld(tile.q, tile.r);
       const topY = this.tileTopY(tile);
+      const isWater = tile.terrain === 'water' || tile.terrain === 'ocean';
       const tileHeight = Math.max(0.18, topY + 0.45);
 
-      const mat = new THREE.MeshStandardMaterial({
-        color: this.getTileColor(tile),
-        roughness: tile.terrain === 'water' || tile.terrain === 'ocean' ? 0.25 : 0.85,
-        metalness: tile.terrain === 'water' || tile.terrain === 'ocean' ? 0.15 : 0.02,
-        flatShading: true,
-      });
+      if (isWater) {
+        const mat = new THREE.MeshStandardMaterial({
+          color: this.getTileColor(tile),
+          roughness: 0.22,
+          metalness: 0.14,
+          flatShading: false,
+        });
+        const mesh = new THREE.Mesh(this.hexGeo, mat);
+        mesh.scale.set(1, tileHeight / 0.5, 1);
+        mesh.position.set(x, topY - tileHeight / 2, z);
+        mesh.receiveShadow = true;
+        mesh.userData = { tileKey: tile.key };
+        this.tileGroup.add(mesh);
+        this.tileMeshes.set(tile.key, mesh);
+      } else {
+        // Warm earthy soil cliff base + vibrant lush top cap (signature Hexonia diorama look!)
+        const skirtColor = tile.biome === 'arabis' ? '#c29258' : '#8f6b47';
+        const skirtMat = new THREE.MeshStandardMaterial({ color: skirtColor, roughness: 0.9, flatShading: true });
+        const skirtH = Math.max(0.16, tileHeight - 0.12);
+        const skirt = new THREE.Mesh(this.hexGeo, skirtMat);
+        skirt.scale.set(0.97, skirtH / 0.5, 0.97);
+        skirt.position.set(x, topY - 0.12 - skirtH / 2, z);
+        skirt.castShadow = true;
+        skirt.receiveShadow = true;
+        this.propGroup.add(skirt);
 
-      const mesh = new THREE.Mesh(this.hexGeo, mat);
-      mesh.scale.set(1, tileHeight / 0.5, 1);
-      mesh.position.set(x, topY - tileHeight / 2, z);
-      mesh.receiveShadow = true;
-      mesh.castShadow = tile.terrain !== 'water' && tile.terrain !== 'ocean';
-      mesh.userData = { tileKey: tile.key };
-      this.tileGroup.add(mesh);
-      this.tileMeshes.set(tile.key, mesh);
+        const capMat = new THREE.MeshStandardMaterial({
+          color: this.getTileColor(tile),
+          roughness: 0.72,
+          metalness: 0.02,
+          flatShading: false,
+        });
+        const cap = new THREE.Mesh(this.hexGeo, capMat);
+        cap.scale.set(1.01, 0.14 / 0.5, 1.01);
+        cap.position.set(x, topY - 0.07, z);
+        cap.receiveShadow = true;
+        cap.castShadow = true;
+        cap.userData = { tileKey: tile.key };
+        this.tileGroup.add(cap);
+        this.tileMeshes.set(tile.key, cap);
+
+        // Coastal animated white wave foam around land tiles bordering water!
+        const touchesWater = hexNeighbors(tile).some((nc) => {
+          const nt = this.engine.getTile(hexKey(nc.q, nc.r));
+          return !nt || nt.terrain === 'water' || nt.terrain === 'ocean';
+        });
+        if (touchesWater && explored.has(tile.key)) {
+          const foam = new THREE.Mesh(
+            new THREE.RingGeometry(HEX_SIZE * 0.96, HEX_SIZE * 1.12, 6),
+            new THREE.MeshBasicMaterial({ color: '#e0f7ff', transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false })
+          );
+          foam.rotation.x = -Math.PI / 2;
+          foam.rotation.z = Math.PI / 6;
+          foam.position.set(x, -0.05, z);
+          this.propGroup.add(foam);
+          this.foamRings.push({ mesh: foam, phase: tile.q * 0.9 + tile.r * 1.4 });
+        }
+      }
 
       if (explored.has(tile.key)) {
         const city = this.engine.getCityAt(tile.key);
@@ -476,12 +547,13 @@ export class Scene3D {
       this.createCityLabel(city);
     }
 
-    // 5. Units
+    // 5. Units (heroic 3/4 default facing + remembers last move/attack facing!)
     for (const unit of this.engine.units.values()) {
       if (!explored.has(unit.tileKey)) continue;
       const pos = this.getUnitWorldPos(unit.tileKey);
       const built = createDetailedUnitMesh(unit);
       built.group.position.copy(pos);
+      built.group.rotation.y = this.unitFacings.get(unit.id) ?? Math.PI * 0.16;
       this.unitGroup.add(built.group);
       this.unitMeshes.set(unit.id, built.group);
       this.unitAnims.push(built.anim);
@@ -523,12 +595,48 @@ export class Scene3D {
   }
 
   private getTileColor(tile: Tile): string {
-    if (tile.terrain === 'ocean') return '#156594';
-    if (tile.terrain === 'water') return '#29a3d6';
+    if (tile.terrain === 'ocean') return '#1982c4';
+    if (tile.terrain === 'water') return '#38c8ea';
     const colors = TRIBES[tile.biome].colors;
     if (tile.terrain === 'mountain') return colors.mountain;
     if (tile.terrain === 'forest') return colors.forest;
     return colors.plain;
+  }
+
+  private initAmbientLife(): void {
+    // 6 graceful white seabirds circling high over the diorama island
+    const birdMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.5 });
+    for (let i = 0; i < 6; i++) {
+      const root = new THREE.Group();
+      const wingL = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.03, 0.12), birdMat);
+      wingL.position.x = -0.16;
+      const wingR = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.03, 0.12), birdMat);
+      wingR.position.x = 0.16;
+      root.add(wingL, wingR);
+      this.scene.add(root);
+      this.ambientBirds.push({
+        root,
+        wingL,
+        wingR,
+        angle: (i * Math.PI * 2) / 6,
+        radius: 6 + Math.random() * 7,
+        height: 4.8 + Math.random() * 2.4,
+        speed: 0.22 + Math.random() * 0.16,
+      });
+    }
+
+    // 40 warm sunlit floating pollen/dust motes drifting gently
+    const moteGeo = new THREE.SphereGeometry(0.04, 5, 5);
+    const moteMat = new THREE.MeshBasicMaterial({ color: '#fef3c7', transparent: true, opacity: 0.65 });
+    for (let i = 0; i < 40; i++) {
+      const mesh = new THREE.Mesh(moteGeo, moteMat);
+      const bx = (Math.random() - 0.5) * 26;
+      const by = 0.9 + Math.random() * 2.4;
+      const bz = (Math.random() - 0.5) * 26;
+      mesh.position.set(bx, by, bz);
+      this.scene.add(mesh);
+      this.ambientMotes.push({ mesh, baseX: bx, baseY: by, baseZ: bz, phase: Math.random() * Math.PI * 2 });
+    }
   }
 
   private buildTileProps(tile: Tile, x: number, topY: number, z: number): void {
@@ -621,53 +729,62 @@ export class Scene3D {
   private createBiomeTree(biome: TribeId, scale: number): THREE.Group {
     const g = new THREE.Group();
     const trunk = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.05, 0.07, 0.24, 5),
-      new THREE.MeshStandardMaterial({ color: '#6b4423', flatShading: true })
+      new THREE.CylinderGeometry(0.05, 0.08, 0.28, 8),
+      new THREE.MeshStandardMaterial({ color: '#7c4d2b', roughness: 0.85 })
     );
-    trunk.position.y = 0.12;
+    trunk.position.y = 0.14;
     trunk.castShadow = true;
     g.add(trunk);
 
     if (biome === 'arabis') {
-      trunk.scale.set(0.9, 1.5, 0.9);
-      trunk.position.y = 0.2;
-      const frondMat = new THREE.MeshStandardMaterial({ color: '#4d9a3e', flatShading: true });
-      for (let i = 0; i < 4; i++) {
-        const leaf = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.34, 4), frondMat);
-        const a = (i * Math.PI) / 2 + 0.4;
-        leaf.position.set(Math.cos(a) * 0.14, 0.42, Math.sin(a) * 0.14);
-        leaf.rotation.z = -Math.cos(a) * 1.1;
-        leaf.rotation.x = Math.sin(a) * 1.1;
+      trunk.scale.set(0.9, 1.55, 0.9);
+      trunk.position.y = 0.22;
+      const frondMat = new THREE.MeshStandardMaterial({ color: '#56ab42', roughness: 0.55 });
+      for (let i = 0; i < 5; i++) {
+        const leaf = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.24, 5, 8), frondMat);
+        const a = (i * Math.PI * 2) / 5;
+        leaf.position.set(Math.cos(a) * 0.18, 0.44, Math.sin(a) * 0.18);
+        leaf.rotation.z = -Math.cos(a) * 1.15;
+        leaf.rotation.x = Math.sin(a) * 1.15;
+        leaf.castShadow = true;
         g.add(leaf);
       }
     } else if (biome === 'hann') {
-      const crown = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(0.24, 0),
-        new THREE.MeshStandardMaterial({ color: '#f472b6', flatShading: true })
-      );
-      crown.position.y = 0.38;
-      crown.castShadow = true;
-      g.add(crown);
+      // Soft rounded sakura cherry blossom puff cluster!
+      const pink1 = new THREE.MeshStandardMaterial({ color: '#f9a8d4', roughness: 0.55 });
+      const pink2 = new THREE.MeshStandardMaterial({ color: '#f472b6', roughness: 0.55 });
+      for (const [cx, cy, cz, r, m] of [
+        [0, 0.44, 0, 0.24, pink1],
+        [-0.14, 0.36, 0.09, 0.16, pink2],
+        [0.14, 0.38, -0.07, 0.15, pink1],
+      ] as Array<[number, number, number, number, THREE.Material]>) {
+        const puff = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), m);
+        puff.position.set(cx, cy, cz);
+        puff.castShadow = true;
+        g.add(puff);
+      }
     } else if (biome === 'arthunion') {
-      const crown = new THREE.Mesh(
-        new THREE.ConeGeometry(0.17, 0.62, 6),
-        new THREE.MeshStandardMaterial({ color: '#1f7a5c', flatShading: true })
-      );
-      crown.position.y = 0.46;
+      const cMat = new THREE.MeshStandardMaterial({ color: '#27916f', roughness: 0.55 });
+      const crown = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.36, 6, 10), cMat);
+      crown.position.y = 0.48;
       crown.castShadow = true;
       g.add(crown);
     } else {
-      const pineMat = new THREE.MeshStandardMaterial({ color: '#2d7a36', flatShading: true });
-      const c1 = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.36, 6), pineMat);
-      c1.position.y = 0.34;
-      c1.castShadow = true;
-      const c2 = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.32, 6), pineMat);
-      c2.position.y = 0.52;
-      c2.castShadow = true;
-      g.add(c1, c2);
+      // Lush rounded cartoon Hexonia pine/oak cluster!
+      const g1 = new THREE.MeshStandardMaterial({ color: '#389844', roughness: 0.58 });
+      const g2 = new THREE.MeshStandardMaterial({ color: '#53b856', roughness: 0.55 });
+      const low = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), g1);
+      low.scale.set(1.1, 0.85, 1.1);
+      low.position.y = 0.36;
+      low.castShadow = true;
+      const top = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), g2);
+      top.position.set(0.03, 0.54, 0.02);
+      top.castShadow = true;
+      g.add(low, top);
     }
 
     g.scale.setScalar(scale);
+    this.swayingTrees.push({ obj: g, phase: Math.random() * Math.PI * 2 });
     return g;
   }
 
@@ -1228,19 +1345,20 @@ export class Scene3D {
 
   private createFogCloud(q: number, r: number): THREE.Group {
     const g = new THREE.Group();
-    const mat = new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.95, flatShading: true });
+    const mat = new THREE.MeshStandardMaterial({ color: '#fbfdff', roughness: 0.85, flatShading: false });
     for (const [px, py, pz, pr] of [
-      [0, 0.1, 0, 0.56],
-      [-0.36, 0, 0.15, 0.42],
-      [0.36, 0.04, -0.14, 0.44],
+      [0, 0.12, 0, 0.56],
+      [-0.38, 0.02, 0.14, 0.42],
+      [0.38, 0.04, -0.14, 0.44],
       [0.08, 0.02, 0.32, 0.38],
       [-0.12, -0.02, -0.32, 0.38],
     ]) {
-      const m = new THREE.Mesh(new THREE.DodecahedronGeometry(pr, 0), mat);
+      const m = new THREE.Mesh(new THREE.SphereGeometry(pr, 10, 8), mat);
+      m.scale.set(1, 0.78, 1);
       m.position.set(px, py, pz);
       g.add(m);
     }
-    this.hoveringObjects.push({ obj: g, baseY: 0, phase: q * 0.7 + r * 1.1, amp: 0.07 });
+    this.hoveringObjects.push({ obj: g, baseY: 0, phase: q * 0.7 + r * 1.1, amp: 0.075 });
     return g;
   }
 
@@ -1427,7 +1545,7 @@ export class Scene3D {
     for (const [unitId, el] of this.unitLabels) {
       const uMesh = this.unitMeshes.get(unitId);
       if (!uMesh) continue;
-      const screen = this.projectToScreen(new THREE.Vector3(uMesh.position.x, uMesh.position.y + 1.08, uMesh.position.z));
+      const screen = this.projectToScreen(new THREE.Vector3(uMesh.position.x, uMesh.position.y + 1.38, uMesh.position.z));
       if (screen.visible) {
         el.style.display = 'block';
         el.style.transform = `translate(-50%, -50%) translate(${screen.x}px, ${screen.y}px)`;
@@ -1591,7 +1709,7 @@ export class Scene3D {
 
     for (const blade of this.spinningBlades) blade.rotation.z -= dt * 1.8;
 
-    // Live 3D Chibi & Guardian animations (breathing, flapping wings, orbiting auras!)
+    // Live 3D Chibi & Guardian animations (breathing, weapon sway, flapping wings, orbiting auras!)
     for (const ua of this.unitAnims) {
       if (ua.wingL && ua.wingR) {
         const flap = Math.sin(t * 5.2 + ua.phase) * 0.42;
@@ -1601,11 +1719,47 @@ export class Scene3D {
       if (ua.orbitGroup) {
         ua.orbitGroup.rotation.y += dt * 1.9;
       }
+      if (ua.swayArm) {
+        ua.swayArm.rotation.x = Math.sin(t * 2.4 + ua.phase) * 0.1;
+      }
       if (ua.bobTarget && ua.bobAmp) {
         const baseY = ua.bobTarget.userData.baseY ?? ua.bobTarget.position.y;
         ua.bobTarget.userData.baseY = baseY;
         ua.bobTarget.position.y = baseY + Math.sin(t * 2.8 + ua.phase) * ua.bobAmp;
       }
+    }
+
+    // Gentle tree breeze sway
+    for (const tr of this.swayingTrees) {
+      tr.obj.rotation.z = Math.sin(t * 1.6 + tr.phase) * 0.045;
+    }
+
+    // Animated white coastal shoreline foam lapping
+    for (const f of this.foamRings) {
+      const pulse = 0.98 + Math.sin(t * 2.1 + f.phase) * 0.055;
+      f.mesh.scale.setScalar(pulse);
+      (f.mesh.material as THREE.MeshBasicMaterial).opacity = 0.35 + Math.sin(t * 2.1 + f.phase) * 0.2;
+    }
+
+    // Circling overhead seabirds
+    for (const b of this.ambientBirds) {
+      b.angle += dt * b.speed;
+      b.root.position.set(
+        Math.cos(b.angle) * b.radius,
+        b.height + Math.sin(t * 1.5 + b.angle) * 0.35,
+        Math.sin(b.angle) * b.radius
+      );
+      b.root.rotation.y = -b.angle;
+      const flap = Math.sin(t * 7.5 + b.radius) * 0.45;
+      b.wingL.rotation.z = flap;
+      b.wingR.rotation.z = -flap;
+    }
+
+    // Floating warm sunlit motes
+    for (const m of this.ambientMotes) {
+      m.mesh.position.x = m.baseX + Math.sin(t * 0.6 + m.phase) * 0.6;
+      m.mesh.position.y = m.baseY + Math.sin(t * 1.1 + m.phase * 1.3) * 0.35;
+      m.mesh.position.z = m.baseZ + Math.cos(t * 0.5 + m.phase) * 0.6;
     }
 
     for (const item of this.hoveringObjects) {
