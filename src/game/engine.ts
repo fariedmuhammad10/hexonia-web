@@ -35,6 +35,8 @@ export class GameEngine {
   events: GameEvent[] = [];
   turnLog: string[] = [];
   private autoSave = true;
+  private batchDepth = 0;
+  private dirtyDuringBatch = false;
   private listeners: Array<() => void> = [];
 
   constructor(config: GameConfig, savedState?: SerializedGameState, autoSave = true) {
@@ -144,8 +146,24 @@ export class GameEngine {
   }
 
   emitChange(): void {
+    if (this.batchDepth > 0) {
+      this.dirtyDuringBatch = true;
+      return;
+    }
     this.saveToStorage();
     for (const fn of this.listeners) fn();
+  }
+
+  private beginBatch(): void {
+    this.batchDepth++;
+  }
+
+  private endBatch(): void {
+    if (this.batchDepth > 0) this.batchDepth--;
+    if (this.batchDepth === 0 && this.dirtyDuringBatch) {
+      this.dirtyDuringBatch = false;
+      this.emitChange();
+    }
   }
 
   consumeEvents(): GameEvent[] {
@@ -288,8 +306,13 @@ export class GameEngine {
     const p = this.players[tribeId];
     const tech = TECHS[techId];
     if (p.techs.has(techId)) return false;
-    if (tech.prereq && !p.techs.has(tech.prereq)) return false;
+    if (!tech.prereqs.every((req) => p.techs.has(req))) return false;
     return p.gold >= this.getTechCost(tribeId, techId);
+  }
+
+  hasTechPrereqs(tribeId: TribeId, techId: TechId): boolean {
+    const p = this.players[tribeId];
+    return TECHS[techId].prereqs.every((req) => p.techs.has(req));
   }
 
   researchTech(tribeId: TribeId, techId: TechId): boolean {
@@ -707,7 +730,7 @@ export class GameEngine {
       });
     } else if (roll < 0.72) {
       const avail = (Object.keys(TECHS) as TechId[]).filter(
-        (id) => !p.techs.has(id) && (!TECHS[id].prereq || p.techs.has(TECHS[id].prereq!))
+        (id) => !p.techs.has(id) && TECHS[id].prereqs.every((req) => p.techs.has(req))
       );
       if (avail.length > 0) {
         const granted = avail[Math.floor(Math.random() * avail.length)];
@@ -1356,27 +1379,32 @@ export class GameEngine {
   advanceTurn(runAiTurnFn: (engine: GameEngine, tribeId: TribeId) => void): void {
     if (this.gameOver) return;
 
-    for (const tribeId of TRIBE_LIST) {
-      if (tribeId === this.humanTribe) continue;
-      if (!this.players[tribeId].alive) continue;
-      this.startTribeTurn(tribeId);
-      if (this.gameOver) break;
-      runAiTurnFn(this, tribeId);
-      if (this.gameOver) break;
-    }
-
-    if (!this.gameOver) {
-      this.turn += 1;
-      if (this.config.mode === 'score' && this.turn > this.maxTurns) {
-        this.finishByScore();
-      } else {
-        this.startTribeTurn(this.humanTribe);
-        this.pushEvent({ type: 'turn', message: `Turn ${this.turn}` });
+    this.beginBatch();
+    try {
+      for (const tribeId of TRIBE_LIST) {
+        if (tribeId === this.humanTribe) continue;
+        if (!this.players[tribeId].alive) continue;
+        this.startTribeTurn(tribeId);
+        if (this.gameOver) break;
+        runAiTurnFn(this, tribeId);
+        if (this.gameOver) break;
       }
-    }
 
-    this.recomputeScores();
-    this.emitChange();
+      if (!this.gameOver) {
+        this.turn += 1;
+        if (this.config.mode === 'score' && this.turn > this.maxTurns) {
+          this.finishByScore();
+        } else {
+          this.startTribeTurn(this.humanTribe);
+          this.pushEvent({ type: 'turn', message: `Turn ${this.turn}` });
+        }
+      }
+
+      this.recomputeScores();
+      this.dirtyDuringBatch = true;
+    } finally {
+      this.endBatch();
+    }
   }
 
   private checkEliminations(): void {
