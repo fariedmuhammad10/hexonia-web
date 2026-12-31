@@ -125,20 +125,28 @@
         </div>
       </div>
 
-      <!-- Tech Tree Modal -->
+      <!-- Tech Tree / Research Modal (Authentic Hexonia Layout) -->
       <div id="tech-modal" class="modal-backdrop hidden">
-        <div class="tech-window">
-          <div class="modal-header">
-            <div>
-              <h2>📚 Technology Tree</h2>
-              <p class="modal-sub">Unlock resources, buildings, generic & tribe-unique units, sailing, and masteries.</p>
+        <div class="research-window">
+          <div class="research-top">
+            <button id="btn-close-tech" class="research-back-btn" title="Back to Map (Esc)">←</button>
+            <div class="research-stats-pill">
+              <span>⭐ <strong id="tech-score">0</strong> pt</span>
+              <span class="r-sep">•</span>
+              <span>⏱ <strong id="tech-turn">1</strong></span>
+              <span class="r-sep">•</span>
+              <span class="r-gold">🪙 <strong id="tech-gold">0</strong> <em id="tech-income">+2</em></span>
             </div>
-            <div class="tech-header-right">
-              <div class="pill gold-pill">🪙 <span id="tech-gold">0</span></div>
-              <button id="btn-close-tech" class="btn btn-secondary">✕ Close</button>
-            </div>
+            <div class="research-spacer"></div>
           </div>
-          <div id="tech-tree-grid" class="tech-grid"></div>
+          <h2 class="research-heading">Research</h2>
+          <div id="tech-tree-grid" class="research-scroll"></div>
+          <div class="research-footer">Research costs increase by the number of Cities you have.</div>
+
+          <!-- Centered Hexonia Tech Detail Confirmation Popup -->
+          <div id="tech-detail-overlay" class="tech-detail-overlay hidden">
+            <div id="tech-detail-card" class="tech-detail-card"></div>
+          </div>
         </div>
       </div>
 
