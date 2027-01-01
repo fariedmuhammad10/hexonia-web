@@ -1,6 +1,6 @@
 # ⬡ HEXONIA: Reborn
 
-**Low-Poly 3D Turn-Based 4X Strategy Game** built with **TypeScript**, **Three.js**, and **Vite** — playable on desktop and mobile directly in the browser.
+**Low-Poly 3D Turn-Based 4X Strategy Game** built with **TypeScript**, **Three.js**, **Vite**, and a freestanding **Blood → WebAssembly (`wasm32-unknown-unknown`)** compute kernel — playable on desktop and mobile directly in the browser.
 
 🎮 **Play Live:** https://fariedmuhammad10.github.io/hexonia-web/
 
@@ -20,6 +20,7 @@
 - **Rich 4X Mechanics**: City development & upgrades, Trade Roads & Naval Trade Routes, City Walls, Ancient Ruins, Unit Disbanding, Building Clearing, Veteran promotions, and Fair Move Undo.
 - **Customizable Matches**: Choose **2–4 Tribes**, **Map Size** (*Small / Normal / Large*), **Map Type** (*Continents / Pangaea / Archipelago*), **Difficulty** (*Easy / Normal / Hard*), and **Victory Mode** (*Domination / 30-Turn Score*).
 - **Tactical AI & Animated Turns**: AI builds Roads, fortifies Cities with Walls, optimizes adjacency buildings, kites with ranged units, retreats after cavalry strikes, and animates visible enemy moves with a one-click Skip button.
+- **🩸 Blood WebAssembly Compute Kernel (`~10 KB`, 0 Host Imports)**: Core hex distance, bit-exact combat calculator (with knockback crush), and Dijkstra pathfinding compiled directly from [Blood](https://github.com/anomalyco/blood) (`blood-kernel/kernel.blood`) to `wasm32-unknown-unknown`, with automatic TypeScript fallback and an interactive **Blood WASM vs JS** benchmark panel inside the HUD (`🩸 Blood`).
 - **Mobile & PWA Ready**: Touch pinch-to-zoom/rotate, 2-tap combat preview confirmation on touchscreens, responsive minimap, persistent autosave & audio preferences, and WebAudio tribe-themed soundtracks.
 
 ---
@@ -54,13 +55,25 @@ npm test
 
 # Typecheck & production build
 npm run build
+
+# Check, test & recompile the Blood WASM kernel (requires Blood v0.0.30 + Clang + wasm-ld)
+cd blood-kernel
+blood check . && blood lint . && blood test --engine vm
+blood build hexonia.kernel.root --release --emit cdylib --target wasm32-unknown-unknown --opt 3 -o ../public/hexonia_blood.wasm
 ```
 
 ## Architecture
 
 ```text
+blood-kernel/
+├── package.blood       # Freestanding Blood wasm32 cdylib manifest (zero host imports)
+├── kernel.blood        # Hex math, bit-exact combat resolver, Dijkstra pathfinding, benchmark
+└── kernel_tests.blood  # Blood VM unit tests
+public/
+└── hexonia_blood.wasm  # ~10 KB compiled freestanding WebAssembly binary
 src/
 ├── game/
+│   ├── bloodKernel.ts  # Zero-allocation WebAssembly runtime bridge & JS benchmark twin
 │   ├── types.ts        # Core 4X interfaces, config, serialization schema
 │   ├── data.ts         # Tribes, 30 Techs, 10 Buildings, 22 Units & Guardians
 │   ├── hex.ts          # Axial hex coordinates, distances, directional helpers

@@ -21,13 +21,44 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install Clang + lld (for Blood wasm32 compilation)
+        run: sudo apt-get update && sudo apt-get install -y clang lld
+
+      - name: Install Blood v0.0.30
+        run: |
+          ver=0.0.30
+          archive="blood-${ver}-linux-x86_64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${ver}"
+          mkdir -p "$HOME/.local/blood"
+          curl -fsSL "$base/$archive" -o "/tmp/$archive"
+          curl -fsSL "$base/SHA256SUMS.txt" -o "/tmp/SHA256SUMS.txt"
+          (cd /tmp && grep "  ${archive}\$" SHA256SUMS.txt | sha256sum -c -)
+          tar -xzf "/tmp/$archive" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+          echo "$HOME/.local/blood/bin" >> "$GITHUB_PATH"
+          BLOOD_BIN=$(find "$HOME/.local/blood" -maxdepth 2 -name blood -type f | head -n 1)
+          "$BLOOD_BIN" --version
+
+      - name: Check, Lint, Test & Build Blood WASM Kernel
+        run: |
+          BLOOD_BIN=$(find "$HOME/.local/blood" -maxdepth 2 -name blood -type f | head -n 1)
+          cd blood-kernel
+          "$BLOOD_BIN" check .
+          "$BLOOD_BIN" lint .
+          "$BLOOD_BIN" test --engine vm
+          "$BLOOD_BIN" build hexonia.kernel.root --release --emit cdylib --target wasm32-unknown-unknown --opt 3 -o ../public/hexonia_blood.wasm
+          ls -lh ../public/hexonia_blood.wasm
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+
       - run: npm ci
       - run: npm test
       - run: npm run build
+
       - if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:

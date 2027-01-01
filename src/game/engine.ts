@@ -1,3 +1,4 @@
+import { bloodKernel } from './bloodKernel';
 import { BUILDINGS, RESOURCE_TECH, TECHS, TRIBES, TRIBE_LIST, UNITS } from './data';
 import { getHellfireTiles, getTileBehind, hexDist, hexInRange, hexKey, hexNeighbors } from './hex';
 import { generateMap } from './mapGen';
@@ -717,6 +718,58 @@ export class GameEngine {
     const hasWaterMastery = p.techs.has('water_mastery');
     const landMove = this.getEffectiveStats(unit, false).move;
     const navalMove = this.getEffectiveStats(unit, true).move;
+
+    // Fast path: run Dijkstra pathfinding natively in Blood WebAssembly when loaded!
+    if (bloodKernel.isActive()) {
+      const side = this.radius * 2 + 1;
+      const total = side * side;
+      const board = new Uint8Array(total);
+      const terrainCode = (t: Tile['terrain']): number =>
+        t === 'ocean' ? 1 : t === 'water' ? 2 : t === 'plain' ? 3 : t === 'forest' ? 4 : 5;
+
+      // Mark occupied tiles and ZoC (tiles adjacent to enemy units)
+      const zocSet = new Set<string>();
+      for (const other of this.units.values()) {
+        if (other.ownerId !== unit.ownerId) {
+          for (const nc of hexNeighbors(other)) {
+            zocSet.add(hexKey(nc.q, nc.r));
+          }
+        }
+      }
+
+      for (const tile of this.tiles.values()) {
+        const idx = (tile.q + this.radius) * side + (tile.r + this.radius);
+        let b = terrainCode(tile.terrain);
+        if (tile.hasRoad) b |= 8;
+        if (this.getUnitAt(tile.key)) b |= 16;
+        if (zocSet.has(tile.key)) b |= 32;
+        board[idx] = b;
+      }
+
+      const startIdx = (unit.q + this.radius) * side + (unit.r + this.radius);
+      const flags =
+        (unit.isNaval ? 1 : 0) |
+        (canFly ? 2 : 0) |
+        (isStealth ? 4 : 0) |
+        (canWater ? 8 : 0) |
+        (canOcean ? 16 : 0) |
+        (hasWaterMastery ? 32 : 0) |
+        (unit.canRetreat ? 64 : 0);
+
+      const reachMask = bloodKernel.dijkstraReachable(this.radius, board, startIdx, flags, landMove, navalMove);
+      if (reachMask) {
+        const out: string[] = [];
+        for (let idx = 0; idx < total; idx++) {
+          if (reachMask[idx] === 1) {
+            const q = Math.floor(idx / side) - this.radius;
+            const r = (idx % side) - this.radius;
+            out.push(hexKey(q, r));
+          }
+        }
+        return out;
+      }
+    }
+
     const startRemaining = unit.canRetreat ? 1 : unit.isNaval ? navalMove : landMove;
 
     // Best remaining movement points seen per tile
@@ -841,22 +894,14 @@ export class GameEngine {
     const atkStats = this.getEffectiveStats(attacker);
     const defStats = this.getEffectiveStats(defender);
     const defMult = this.getTerrainDefenseMultiplier(targetKey, defender.ownerId);
-
-    const atkHpFactor = 0.45 + 0.55 * (attacker.hp / attacker.maxHp);
-    const defHpFactor = 0.45 + 0.55 * (defender.hp / defender.maxHp);
-
-    const atkForce = atkStats.attack * atkHpFactor;
-    const defForce = defStats.defense * defMult * defHpFactor;
-    const attackerDamage = Math.max(2, Math.round(atkForce * 1.45 * (atkForce / (atkForce + defForce * 0.85))));
-
+    const atkDefMult = this.getTerrainDefenseMultiplier(attacker.tileKey, attacker.ownerId);
     const dist = hexDist(attacker, defender);
-    const primaryRemaining = defender.hp - attackerDamage;
 
     let knockbackTo: string | null = null;
     let knockbackCrush = false;
-    let knockbackCrushDamage = 0;
+    let potentialCrush = 0;
 
-    if (atkDef.abilities.includes('knockback') && primaryRemaining > 0 && dist === 1) {
+    if (atkDef.abilities.includes('knockback') && dist === 1) {
       const behind = getTileBehind(attacker, defender);
       if (behind) {
         const bk = hexKey(behind.q, behind.r);
@@ -864,29 +909,77 @@ export class GameEngine {
         const blocked = !bt || bt.terrain === 'ocean' || bt.terrain === 'water' || Boolean(this.getUnitAt(bk));
         if (blocked) {
           knockbackCrush = true;
-          knockbackCrushDamage = 6;
+          potentialCrush = 6;
         } else {
           knockbackTo = bk;
         }
       } else {
         knockbackCrush = true;
-        knockbackCrushDamage = 6;
+        potentialCrush = 6;
       }
     }
 
-    const remainingDefHp = primaryRemaining - knockbackCrushDamage;
-    const willKill = remainingDefHp <= 0;
+    let attackerDamage: number;
+    let defenderCounter: number;
+    let willKill: boolean;
+    let willDie: boolean;
+    let knockbackCrushDamage: number;
 
-    let defenderCounter = 0;
-    if (!willKill && dist <= defStats.range) {
-      const counterHpFactor = 0.45 + 0.55 * (remainingDefHp / defender.maxHp);
-      const ctrForce = defStats.counter * counterHpFactor;
-      const atkDefMult = this.getTerrainDefenseMultiplier(attacker.tileKey, attacker.ownerId);
-      const atkDefForce = atkStats.defense * atkDefMult * atkHpFactor;
-      defenderCounter = Math.max(1, Math.round(ctrForce * 1.3 * (ctrForce / (ctrForce + atkDefForce * 0.9))));
+    const wasmCombat = bloodKernel.combatCalc(
+      atkStats.attack,
+      atkStats.defense,
+      attacker.hp,
+      attacker.maxHp,
+      Math.round(atkDefMult * 100),
+      defStats.defense,
+      defStats.counter,
+      defender.hp,
+      defender.maxHp,
+      Math.round(defMult * 100),
+      dist <= defStats.range,
+      potentialCrush
+    );
+
+    if (wasmCombat) {
+      attackerDamage = wasmCombat.attackerDamage;
+      defenderCounter = wasmCombat.defenderCounter;
+      willKill = wasmCombat.willKill;
+      willDie = wasmCombat.willDie;
+      knockbackCrushDamage = wasmCombat.knockbackCrushDamage;
+      if (defender.hp - attackerDamage <= 0) {
+        knockbackTo = null;
+        knockbackCrush = false;
+      }
+    } else {
+      const atkHpFactor = 0.45 + 0.55 * (attacker.hp / attacker.maxHp);
+      const defHpFactor = 0.45 + 0.55 * (defender.hp / defender.maxHp);
+
+      const atkForce = atkStats.attack * atkHpFactor;
+      const defForce = defStats.defense * defMult * defHpFactor;
+      attackerDamage = Math.max(2, Math.round(atkForce * 1.45 * (atkForce / (atkForce + defForce * 0.85))));
+
+      const primaryRemaining = defender.hp - attackerDamage;
+      if (primaryRemaining <= 0) {
+        knockbackTo = null;
+        knockbackCrush = false;
+        knockbackCrushDamage = 0;
+      } else {
+        knockbackCrushDamage = potentialCrush;
+      }
+
+      const remainingDefHp = primaryRemaining - knockbackCrushDamage;
+      willKill = remainingDefHp <= 0;
+
+      defenderCounter = 0;
+      if (!willKill && dist <= defStats.range) {
+        const counterHpFactor = 0.45 + 0.55 * (remainingDefHp / defender.maxHp);
+        const ctrForce = defStats.counter * counterHpFactor;
+        const atkDefForce = atkStats.defense * atkDefMult * atkHpFactor;
+        defenderCounter = Math.max(1, Math.round(ctrForce * 1.3 * (ctrForce / (ctrForce + atkDefForce * 0.9))));
+      }
+
+      willDie = attacker.hp - defenderCounter <= 0;
     }
-
-    const willDie = attacker.hp - defenderCounter <= 0;
 
     const splashTargets: string[] = [];
     const pierceTargets: string[] = [];

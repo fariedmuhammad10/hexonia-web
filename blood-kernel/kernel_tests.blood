@@ -1,0 +1,65 @@
+namespace hexonia.kernel
+
+test "dist_and_dir_axial" {
+    assert hex_dist(0, 0, 0, 0) == 0
+    assert hex_dist(0, 0, 1, 0) == 1
+    assert hex_dist(-2, 3, 2, -1) == 4
+    assert hex_dir(0, 0, 1, 0) == 0
+    assert hex_dir(0, 0, 0, -1) == 2
+    assert hex_dir(0, 0, 2, 0) == -1
+}
+
+test "combat_calc_standard_and_crush_lethal" {
+    // Full-HP Warrior (10 ATK, 8 DEF, 20/20) vs Warrior (8 DEF, 9 CTR, 20/20) on plains
+    let packed: u64 = hex_combat_calc(10, 8, 20, 20, 100, 8, 9, 20, 20, 100, 1, 0)
+    let dmg: u64 = packed & 0xFFFFu64
+    let ctr: u64 = (packed >> 16) & 0xFFFFu64
+    let kill: u64 = (packed >> 32) & 1u64
+    assert dmg == 9u64
+    assert ctr > 0u64
+    assert kill == 0u64
+
+    // Stone Golem crush lethal: primary dmg leaves 4 HP, +6 crush kills -> counter MUST be 0!
+    let lethal: u64 = hex_combat_calc(12, 18, 45, 45, 100, 8, 9, 14, 20, 100, 1, 6)
+    let l_kill: u64 = (lethal >> 32) & 1u64
+    let l_ctr: u64 = (lethal >> 16) & 0xFFFFu64
+    let l_crush: u64 = (lethal >> 34) & 0xFFu64
+    assert l_kill == 1u64
+    assert l_ctr == 0u64
+    assert l_crush == 6u64
+}
+
+test "dijkstra_roads_zoc_and_stealth" {
+    // Radius 2 -> 5x5 grid = 25 cells. Center (0,0) is idx = (2)*5 + 2 = 12.
+    let board: Vec<u8> = Vec.filled(25u64, 3u8) // all plains
+    // Mark (1,0) idx=17 as road + (2,0) idx=22 as road + center idx=12 as road
+    board[12] = 3u8 | 8u8
+    board[17] = 3u8 | 8u8
+    board[22] = 3u8 | 8u8
+
+    let out: Vec<u8> = Vec.filled(25u64, 0u8)
+    // 1-move Warrior on road reaches 2 road tiles east (idx 22)!
+    let count: i32 = hex_dijkstra_reachable(2, board.view_of(), 12, 0u32, 1, 2, mut out.items.slice_mut(0, 25))
+    assert count >= 7
+    assert out[17] == 1u8
+    assert out[22] == 1u8
+
+    // Put ZoC on (1,0) idx=17: non-stealth stops there (cannot reach idx 22)
+    board[17] = 3u8 | 8u8 | 32u8
+    let out_zoc: Vec<u8> = Vec.filled(25u64, 0u8)
+    let _ = hex_dijkstra_reachable(2, board.view_of(), 12, 0u32, 1, 2, mut out_zoc.items.slice_mut(0, 25))
+    assert out_zoc[17] == 1u8
+    assert out_zoc[22] == 0u8
+
+    // Stealth Assassin (flags bit 2 = 4) ignores ZoC and reaches idx 22!
+    let out_stealth: Vec<u8> = Vec.filled(25u64, 0u8)
+    let _ = hex_dijkstra_reachable(2, board.view_of(), 12, 4u32, 1, 2, mut out_stealth.items.slice_mut(0, 25))
+    assert out_stealth[22] == 1u8
+}
+
+test "tactical_benchmark_deterministic" {
+    let a: u32 = hex_bench_tactical(500u32, 42u32)
+    let b: u32 = hex_bench_tactical(500u32, 42u32)
+    assert a == b
+    assert a != 0u32
+}

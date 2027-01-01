@@ -1,0 +1,9 @@
+/// Freestanding WebAssembly (`wasm32-unknown-unknown`) 4X compute kernel for HEXONIA: Reborn.
+/// Zero host imports, zero `unsafe`, compiled directly from Blood to `public/hexonia_blood.wasm`.
+Package {
+    name: "hexonia_kernel"
+    src: "."
+    entry: "hexonia.kernel.root"
+    caps: []
+    ffi: Ffi { symbols: ["hex_*"] }
+}

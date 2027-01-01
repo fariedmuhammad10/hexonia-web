@@ -1,3 +1,4 @@
+import { bloodKernel, BloodBenchResult } from '../game/bloodKernel';
 import { BUILDINGS, RESOURCE_INFO, TECH_BANDS, TECHS, TRAINABLE_UNITS, TRIBES, TRIBE_LIST, UNITS } from '../game/data';
 import { GameEngine } from '../game/engine';
 import { sound } from '../game/sound';
@@ -47,6 +48,7 @@ export class HudController {
   private selectionLayer: 'unit' | 'board' = 'unit';
   private pendingDisbandUnitId: string | null = null;
   private pendingDemolishTileKey: string | null = null;
+  private lastBenchResult: BloodBenchResult | null = null;
 
   private setupConfig: GameConfig = {
     playerTribe: 'frelia',
@@ -66,6 +68,7 @@ export class HudController {
   private upgradeModal = document.getElementById('upgrade-modal')!;
   private gameoverModal = document.getElementById('gameover-modal')!;
   private leaderboardPanel = document.getElementById('leaderboard-panel')!;
+  private bloodPanel = document.getElementById('blood-panel')!;
   private logPanel = document.getElementById('log-panel')!;
   private inspectorCard = document.getElementById('inspector-card')!;
   private combatTooltip = document.getElementById('combat-tooltip')!;
@@ -83,6 +86,84 @@ export class HudController {
     this.bindStaticButtons();
     this.syncAudioButtons();
     this.refreshContinueButton();
+    this.updateBloodPill();
+    bloodKernel.onChange(() => {
+      this.updateBloodPill();
+      if (!this.bloodPanel.classList.contains('hidden')) this.renderBloodPanel();
+    });
+  }
+
+  private updateBloodPill(): void {
+    const pill = document.getElementById('btn-blood');
+    const label = document.getElementById('hud-blood-status');
+    if (!pill || !label) return;
+    if (bloodKernel.isActive()) {
+      pill.classList.add('active');
+      pill.classList.remove('off');
+      label.textContent = 'Blood';
+    } else if (bloodKernel.ready) {
+      pill.classList.remove('active');
+      pill.classList.add('off');
+      label.textContent = 'TS';
+    } else {
+      pill.classList.remove('active');
+      pill.classList.add('off');
+      label.textContent = 'JS';
+    }
+  }
+
+  private renderBloodPanel(): void {
+    const body = document.getElementById('blood-panel-body')!;
+    const kb = (bloodKernel.wasmBytes / 1024).toFixed(1);
+    const active = bloodKernel.isActive();
+    const statusText = active
+      ? `<span style="color:#4ade80;font-weight:800">ACTIVE (wasm32 • ${kb} KB)</span>`
+      : bloodKernel.ready
+        ? `<span style="color:#fbbf24;font-weight:800">PAUSED (TS Fallback)</span>`
+        : `<span style="color:#f87171;font-weight:800">FALLBACK (${bloodKernel.getError() ?? 'Loading...'})</span>`;
+
+    const benchHtml = this.lastBenchResult
+      ? `
+        <div class="blood-bench-result">
+          <div class="blood-kv"><span>Blood WASM (${(this.lastBenchResult.iters / 1000).toFixed(0)}k):</span><strong style="color:#4ade80">${this.lastBenchResult.wasmMs.toFixed(2)} ms</strong></div>
+          <div class="blood-kv"><span>JavaScript JIT:</span><strong>${this.lastBenchResult.jsMs.toFixed(2)} ms</strong></div>
+          <div class="blood-kv"><span>Speedup:</span><strong style="color:#fde047">${this.lastBenchResult.speedup.toFixed(2)}×</strong></div>
+          <div class="blood-kv"><span>Bit-Exact Parity:</span><strong style="color:${this.lastBenchResult.parityOk ? '#4ade80' : '#f87171'}">${this.lastBenchResult.parityOk ? '✓ MATCH' : '✗ MISMATCH'} (${this.lastBenchResult.wasmChecksum})</strong></div>
+        </div>
+      `
+      : '';
+
+    body.innerHTML = `
+      <div class="blood-kv"><span>Engine:</span>${statusText}</div>
+      <div class="blood-kv"><span>Version:</span><strong>${bloodKernel.versionHex || '—'}</strong></div>
+      <div class="blood-kv"><span>Host Imports:</span><strong>0 (Freestanding)</strong></div>
+      <div class="blood-kv"><span>Combat Calls:</span><strong>${bloodKernel.calls.combat.toLocaleString()}</strong></div>
+      <div class="blood-kv"><span>Dijkstra Calls:</span><strong>${bloodKernel.calls.pathfinding.toLocaleString()}</strong></div>
+      <div class="blood-actions">
+        <button id="btn-blood-toggle" class="btn btn-secondary" ${bloodKernel.ready ? '' : 'disabled'}>
+          ${bloodKernel.enabled ? '⏸ Switch to TS' : '▶ Enable Blood WASM'}
+        </button>
+        <button id="btn-blood-bench" class="btn btn-primary" ${bloodKernel.ready ? '' : 'disabled'}>
+          ⚡ Bench 100K
+        </button>
+      </div>
+      ${benchHtml}
+    `;
+
+    document.getElementById('btn-blood-toggle')?.addEventListener('click', () => {
+      sound.click();
+      bloodKernel.setEnabled(!bloodKernel.enabled);
+      this.showToast(bloodKernel.isActive() ? '🩸 Blood WASM Kernel enabled!' : 'Switched to TypeScript fallback');
+    });
+
+    document.getElementById('btn-blood-bench')?.addEventListener('click', () => {
+      sound.click();
+      const res = bloodKernel.runBenchmark(100_000, 42);
+      if (res) {
+        this.lastBenchResult = res;
+        this.renderBloodPanel();
+      }
+    });
   }
 
   private syncAudioButtons(): void {
@@ -274,8 +355,15 @@ export class HudController {
     });
     document.getElementById('btn-leaderboard')!.addEventListener('click', () => {
       sound.click();
+      this.bloodPanel.classList.add('hidden');
       this.leaderboardPanel.classList.toggle('hidden');
       this.renderLeaderboard();
+    });
+    document.getElementById('btn-blood')!.addEventListener('click', () => {
+      sound.click();
+      this.leaderboardPanel.classList.add('hidden');
+      this.bloodPanel.classList.toggle('hidden');
+      this.renderBloodPanel();
     });
     document.getElementById('btn-log')!.addEventListener('click', () => {
       sound.click();
@@ -438,6 +526,7 @@ export class HudController {
     this.renderInspector();
     if (!this.techModal.classList.contains('hidden')) this.renderTechTree();
     if (!this.leaderboardPanel.classList.contains('hidden')) this.renderLeaderboard();
+    if (!this.bloodPanel.classList.contains('hidden')) this.renderBloodPanel();
     if (!this.logPanel.classList.contains('hidden')) this.renderLog();
 
     if (!isAiBusy) {

@@ -1,4 +1,5 @@
 import { runAiTurnSteps } from './game/ai';
+import { bloodKernel } from './game/bloodKernel';
 import { UNITS } from './game/data';
 import { GameEngine } from './game/engine';
 import { sound } from './game/sound';
@@ -485,6 +486,9 @@ window.addEventListener('keydown', (e) => {
     document.getElementById('btn-end-turn')!.click();
   }
 });
+
+// Initialize freestanding Blood WebAssembly kernel (non-blocking, auto-falls back to TS)
+void bloodKernel.init('./hexonia_blood.wasm');
 
 // Preview 3D map behind title screen (autoSave=false so it never overwrites saved match!)
 const previewEngine = new GameEngine(

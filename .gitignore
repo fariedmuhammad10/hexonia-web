@@ -1,4 +1,5 @@
 node_modules/
 dist/
+.blood/
 .DS_Store
 *.log

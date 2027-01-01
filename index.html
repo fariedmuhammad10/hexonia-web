@@ -37,6 +37,10 @@
             <span class="pill-icon">🏆</span>
             <span id="hud-score" class="pill-val">0</span>
           </div>
+          <div class="pill stat-pill clickable blood-pill" id="btn-blood" title="Blood WebAssembly Kernel Status & Live Benchmark">
+            <span class="pill-icon">🩸</span>
+            <span id="hud-blood-status" class="pill-val">WASM</span>
+          </div>
         </div>
 
         <div class="hud-right">
@@ -65,6 +69,12 @@
       <div id="leaderboard-panel" class="popover hidden">
         <h3>Tribe Standings</h3>
         <div id="leaderboard-rows"></div>
+      </div>
+
+      <!-- Blood WebAssembly Kernel Popover -->
+      <div id="blood-panel" class="popover blood-panel hidden">
+        <h3>🩸 Blood WASM Kernel</h3>
+        <div id="blood-panel-body"></div>
       </div>
 
       <!-- Battle / Event Log Popover -->
@@ -108,7 +118,7 @@
             <div class="brand-hex">⬡</div>
             <div>
               <h1>HEXONIA <span>REBORN</span></h1>
-              <p class="subtitle">Low-Poly 3D Turn-Based 4X Strategy • v4.0 Active Vision, Smart AI, Map Types & Dual Guardians</p>
+              <p class="subtitle">Low-Poly 3D Turn-Based 4X Strategy • v4.1 Powered by Blood WebAssembly, Active Vision & Smart AI</p>
             </div>
           </div>
 
