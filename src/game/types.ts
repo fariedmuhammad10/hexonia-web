@@ -252,6 +252,14 @@ export interface GameConfig {
   mode: GameMode;
   mapType?: MapType;
   tribeCount?: TribeCount;
+  humanCount?: 1 | 2 | 3 | 4;
+}
+
+export interface ReplaySnapshot {
+  turn: number;
+  cities: Array<{ q: number; r: number; ownerId: TribeId | null; isCapital: boolean }>;
+  units: Array<{ q: number; r: number; ownerId: TribeId }>;
+  scores: Record<TribeId, number>;
 }
 
 export interface CombatPreview {
@@ -320,6 +328,7 @@ export interface SerializedGameState {
   savedAt: number;
   config: GameConfig;
   activeTribes?: TribeId[];
+  activeHumanTribe?: TribeId;
   turn: number;
   maxTurns: number;
   radius: number;
@@ -327,6 +336,7 @@ export interface SerializedGameState {
   winner: TribeId | null;
   gameOver: boolean;
   turnLog?: string[];
+  replayHistory?: ReplaySnapshot[];
   tiles: Tile[];
   cities: City[];
   units: Unit[];

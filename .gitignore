@@ -3,3 +3,6 @@ dist/
 .blood/
 .DS_Store
 *.log
+
+tools/blender/renders/
+tools/blender/textures/

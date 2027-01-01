@@ -12,7 +12,7 @@
     />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="manifest" href="./manifest.json" />
-    <title>HEXONIA: Reborn v4 — 4 Tribes 3D 4X Strategy</title>
+    <title>HEXONIA: Reborn v5 — 3D Chibi GLB • Blood WASM AI • 4X Strategy</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -49,6 +49,7 @@
           <button id="btn-undo" class="btn btn-secondary" title="Undo last move (Z)" disabled>↩ Undo</button>
           <button id="btn-mobile-tools" class="btn btn-icon mobile-only" title="More Controls">☰</button>
           <div id="hud-tools-group" class="hud-tools-group">
+            <button id="btn-codex" class="btn btn-secondary" title="Unit & Guardian Codex (C)">📖 Codex</button>
             <button id="btn-log" class="btn btn-secondary" title="Toggle Battle Log">📜 Log</button>
             <button id="btn-rot-l" class="btn btn-icon" title="Rotate Left (Q)">↺</button>
             <button id="btn-rot-r" class="btn btn-icon" title="Rotate Right (E)">↻</button>
@@ -118,7 +119,7 @@
             <div class="brand-hex">⬡</div>
             <div>
               <h1>HEXONIA <span>REBORN</span></h1>
-              <p class="subtitle">Low-Poly 3D Turn-Based 4X Strategy • v4.1 Powered by Blood WebAssembly, Active Vision & Smart AI</p>
+              <p class="subtitle">Sculpted 3D Chibi Models • v5.0 Blood WASM Tactical AI, Pass &amp; Play Hotseat &amp; War Replay</p>
             </div>
           </div>
 
@@ -155,6 +156,15 @@
                 <button data-val="2">2</button>
                 <button data-val="3">3</button>
                 <button data-val="4" class="active">4</button>
+              </div>
+            </div>
+            <div class="config-group">
+              <label>PLAYERS</label>
+              <div class="seg-group" data-setting="humanCount">
+                <button data-val="1" class="active">1P</button>
+                <button data-val="2">2P</button>
+                <button data-val="3">3P</button>
+                <button data-val="4">4P</button>
               </div>
             </div>
             <div class="config-group">
@@ -213,12 +223,50 @@
         </div>
       </div>
 
-      <!-- Game Over Modal -->
+      <!-- Pass & Play Hotseat Privacy Handoff Modal -->
+      <div id="hotseat-modal" class="modal-backdrop hidden">
+        <div class="upgrade-window hotseat-window">
+          <div id="hotseat-crest" class="upgrade-crown">🛡️</div>
+          <h2 id="hotseat-title">Pass Device to Next Ruler</h2>
+          <p id="hotseat-sub" class="modal-sub">Fog of War is hidden until you are ready.</p>
+          <button id="btn-hotseat-ready" class="btn-launch">⚔️ BEGIN TURN</button>
+        </div>
+      </div>
+
+      <!-- Unit & Guardian Codex Modal -->
+      <div id="codex-modal" class="modal-backdrop hidden">
+        <div class="codex-window">
+          <div class="codex-header">
+            <h2>📖 Unit &amp; Guardian Codex</h2>
+            <button id="btn-close-codex" class="research-back-btn" title="Close Codex (Esc)">✕</button>
+          </div>
+          <div id="codex-tabs" class="codex-tabs">
+            <button class="codex-tab active" data-cat="all">All (22)</button>
+            <button class="codex-tab" data-cat="core">Core Units</button>
+            <button class="codex-tab" data-cat="unique">Tribe Uniques</button>
+            <button class="codex-tab" data-cat="guardian">Guardians</button>
+          </div>
+          <div id="codex-grid" class="codex-grid"></div>
+        </div>
+      </div>
+
+      <!-- Game Over Modal (with Turn-by-Turn War Replay!) -->
       <div id="gameover-modal" class="modal-backdrop hidden">
         <div class="gameover-window">
           <div id="gameover-icon" class="gameover-icon">🏆</div>
           <h2 id="gameover-title">VICTORY!</h2>
           <p id="gameover-msg" class="modal-sub"></p>
+          <div id="replay-box" class="replay-box">
+            <div class="replay-top">
+              <span class="replay-label">🗺️ WAR REPLAY</span>
+              <span id="replay-turn-label" class="replay-turn-label">Turn 1</span>
+            </div>
+            <canvas id="replay-canvas" width="220" height="220"></canvas>
+            <div class="replay-controls">
+              <button id="btn-replay-toggle" class="btn btn-secondary">▶ Play</button>
+              <input id="replay-slider" type="range" min="0" max="0" value="0" />
+            </div>
+          </div>
           <div id="gameover-standings" class="gameover-standings"></div>
           <button id="btn-play-again" class="btn-launch">🔄 PLAY AGAIN</button>
         </div>

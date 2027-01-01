@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { TRIBES } from '../game/data';
 import { TribeId, Unit } from '../game/types';
+import { instantiateGlbUnit } from './glbRegistry';
 
 export interface UnitAnimParts {
   bobTarget?: THREE.Object3D;
@@ -347,6 +348,9 @@ function createSword(tribeId: TribeId, scale = 1): THREE.Group {
 }
 
 export function createDetailedUnitMesh(unit: Unit): BuiltUnitMesh {
+  const glbBuilt = instantiateGlbUnit(unit);
+  if (glbBuilt) return glbBuilt;
+
   const g = new THREE.Group();
   const tribe = TRIBES[unit.ownerId];
   const primaryMat = clayMat(tribe.colors.primary, { rough: 0.42 });

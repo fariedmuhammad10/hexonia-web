@@ -111,6 +111,9 @@ export class Scene3D {
   private lungeAnims: LungeAnim[] = [];
   private projectiles: ProjectileAnim[] = [];
   private ringWaves: RingWaveAnim[] = [];
+  private summonBeams: Array<{ mesh: THREE.Mesh; age: number; maxAge: number }> = [];
+  private smokeTimer = 0;
+  private shakeIntensity = 0;
 
   // Smooth damped camera orbit/pan state
   private target = new THREE.Vector3(0, 0, 0);
@@ -380,6 +383,7 @@ export class Scene3D {
         }
       } else if (ev.type === 'attack' && ev.toKey && ev.damage) {
         if (visible.has(ev.toKey)) {
+          this.shakeIntensity = Math.max(this.shakeIntensity, ev.damage >= 14 ? 0.24 : 0.12);
           const toPos = this.getUnitWorldPos(ev.toKey);
           this.spawnFloatingText(`-${ev.damage}`, toPos.clone().add(new THREE.Vector3(0, 1.38, 0)), '#ff5555');
           this.spawnBurst(toPos.clone().add(new THREE.Vector3(0, 0.55, 0)), '#ff7043', 10);
@@ -433,16 +437,33 @@ export class Scene3D {
       } else if (ev.type === 'kill' && ev.tileKey) {
         const tt = this.engine.getTile(ev.tileKey);
         if (tt && visible.has(ev.tileKey)) {
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.28);
           const p = hexToWorld(tt.q, tt.r);
           this.spawnBurst(new THREE.Vector3(p.x, this.tileTopY(tt) + 0.5, p.z), '#fbbf24', 18);
         }
       } else if (ev.type === 'guardian' && ev.tileKey) {
         const tt = this.engine.getTile(ev.tileKey);
         if (tt && visible.has(ev.tileKey)) {
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.36);
           const p = hexToWorld(tt.q, tt.r);
-          this.spawnFloatingText(`GUARDIAN!`, new THREE.Vector3(p.x, this.tileTopY(tt) + 1.6, p.z), '#ffd166');
-          this.spawnRingWave(new THREE.Vector3(p.x, this.tileTopY(tt) + 0.15, p.z), '#facc15', 2.6);
-          this.spawnBurst(new THREE.Vector3(p.x, this.tileTopY(tt) + 0.8, p.z), '#ffd166', 28);
+          const topY = this.tileTopY(tt);
+          this.spawnFloatingText(`GUARDIAN!`, new THREE.Vector3(p.x, topY + 1.6, p.z), '#ffd166');
+          this.spawnRingWave(new THREE.Vector3(p.x, topY + 0.15, p.z), '#facc15', 2.6);
+          this.spawnBurst(new THREE.Vector3(p.x, topY + 0.8, p.z), '#ffd166', 28);
+          // Radiant golden sky-pillar summoning beam!
+          const beam = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.18, 0.62, 11, 14, 1, true),
+            new THREE.MeshBasicMaterial({
+              color: '#fde047',
+              transparent: true,
+              opacity: 0.72,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            })
+          );
+          beam.position.set(p.x, topY + 5.5, p.z);
+          this.fxGroup.add(beam);
+          this.summonBeams.push({ mesh: beam, age: 0, maxAge: 1.05 });
         }
       } else if (
         (ev.type === 'harvest' || ev.type === 'build' || ev.type === 'demolish' || ev.type === 'road' || ev.type === 'ruins') &&
@@ -1573,6 +1594,42 @@ export class Scene3D {
       this.updateCameraTransform();
     }
 
+    // Combat & Guardian micro camera shake
+    if (this.shakeIntensity > 0.004) {
+      this.updateCameraTransform();
+      this.camera.position.x += (Math.random() - 0.5) * this.shakeIntensity;
+      this.camera.position.y += (Math.random() - 0.5) * this.shakeIntensity * 0.7;
+      this.shakeIntensity *= Math.exp(-9.5 * dt);
+      if (this.shakeIntensity <= 0.004) {
+        this.shakeIntensity = 0;
+        this.updateCameraTransform();
+      }
+    }
+
+    // Ambient gentle chimney smoke rising from upgraded explored cities (Level >= 2)
+    this.smokeTimer += dt;
+    if (this.smokeTimer >= 0.95) {
+      this.smokeTimer = 0;
+      const explored = this.engine.humanPlayer.explored;
+      for (const city of this.engine.cities.values()) {
+        if (city.level < 2 || !explored.has(city.tileKey)) continue;
+        if (Math.random() > 0.45) continue;
+        const tile = this.engine.getTile(city.tileKey);
+        if (!tile) continue;
+        const p = hexToWorld(city.q, city.r);
+        const puff = new THREE.Mesh(this.particleGeo, getStdMat('#e2e8f0', { rough: 0.95 }));
+        puff.position.set(p.x + (Math.random() - 0.5) * 0.3, this.tileTopY(tile) + 0.95, p.z + (Math.random() - 0.5) * 0.3);
+        puff.scale.setScalar(0.75);
+        this.fxGroup.add(puff);
+        this.particles.push({
+          mesh: puff,
+          vel: new THREE.Vector3((Math.random() - 0.5) * 0.25, 0.85, (Math.random() - 0.5) * 0.25),
+          age: 0,
+          maxAge: 1.1,
+        });
+      }
+    }
+
     // Per-tile prop animations (windmill blades, swaying trees, bobbing clams/ruins — zero orphans!)
     for (const entry of this.tilePropAnims.values()) {
       for (const blade of entry.blades) blade.rotation.z -= dt * 1.8;
@@ -1697,11 +1754,26 @@ export class Scene3D {
       }
     }
 
+    // Guardian summon golden sky-pillar beams
+    for (let i = this.summonBeams.length - 1; i >= 0; i--) {
+      const sb = this.summonBeams[i];
+      sb.age += dt;
+      const p = Math.min(1, sb.age / sb.maxAge);
+      sb.mesh.scale.set(1 + p * 0.8, 1, 1 + p * 0.8);
+      sb.mesh.rotation.y += dt * 3.5;
+      (sb.mesh.material as THREE.MeshBasicMaterial).opacity = 0.72 * (1 - p);
+      if (p >= 1) {
+        this.fxGroup.remove(sb.mesh);
+        disposeObject3D(sb.mesh);
+        this.summonBeams.splice(i, 1);
+      }
+    }
+
     // Particles
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const pt = this.particles[i];
       pt.age += dt;
-      pt.vel.y -= 9.5 * dt;
+      if (pt.maxAge <= 0.9) pt.vel.y -= 9.5 * dt;
       pt.mesh.position.addScaledVector(pt.vel, dt);
       pt.mesh.scale.setScalar(Math.max(0.01, 1 - pt.age / pt.maxAge));
       if (pt.age >= pt.maxAge) {

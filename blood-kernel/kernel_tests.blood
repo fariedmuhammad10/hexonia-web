@@ -63,3 +63,48 @@ test "tactical_benchmark_deterministic" {
     assert a == b
     assert a != 0u32
 }
+
+test "threat_map_and_ai_pick_move" {
+    // Radius 2 -> 5x5 = 25 tiles; enemy at (0,0) with atk=12, range=1, reach=2
+    let eq: Vec<i32> = Vec.filled(1u64, 0)
+    let er: Vec<i32> = Vec.filled(1u64, 0)
+    let eatk: Vec<i32> = Vec.filled(1u64, 12)
+    let erng: Vec<i32> = Vec.filled(1u64, 1)
+    let erch: Vec<i32> = Vec.filled(1u64, 2)
+    let thr: Vec<i32> = Vec.filled(25u64, 0)
+    let peak: i32 = hex_threat_map(
+        2, 1,
+        eq.view_of(), er.view_of(), eatk.view_of(), erng.view_of(), erch.view_of(),
+        mut thr.items.slice_mut(0, 25)
+    )
+    // Center (0,0) idx=12 & adjacent (1,0) idx=17 get 2x atk = 24; dist 2 gets 12
+    assert peak == 24
+    assert thr[12] == 24
+    assert thr[17] == 24
+    assert thr[22] == 12
+
+    // Candidate 0: risky high-threat plain with no kill; Candidate 1: safe city capture with kill!
+    let cf: Vec<u32> = Vec.filled(2u64, 0u32)
+    cf[1] = 1u32
+    let ct: Vec<i32> = Vec.filled(2u64, 0)
+    ct[0] = 48
+    ct[1] = 0
+    let cg: Vec<i32> = Vec.filled(2u64, 2)
+    cg[1] = 0
+    let ck: Vec<i32> = Vec.filled(2u64, 0)
+    ck[1] = 1
+    let cd: Vec<i32> = Vec.filled(2u64, 6)
+    cd[1] = 14
+    let cc: Vec<i32> = Vec.filled(2u64, 8)
+    cc[1] = 0
+    let cs: Vec<i32> = Vec.filled(2u64, 0)
+
+    let pick: i32 = hex_ai_pick_move(
+        2,
+        cf.view_of(), ct.view_of(), cg.view_of(), ck.view_of(), cd.view_of(), cc.view_of(),
+        18, 20, 1, 1,
+        mut cs.items.slice_mut(0, 2)
+    )
+    assert pick == 1
+    assert cs[1] > cs[0]
+}

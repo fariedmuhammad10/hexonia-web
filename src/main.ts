@@ -5,6 +5,7 @@ import { GameEngine } from './game/engine';
 import { sound } from './game/sound';
 import { BuildingType, GameConfig, GameEvent, TechId, UnitTypeId } from './game/types';
 import { Scene3D } from './render/scene3d';
+import { preloadHexoniaGlbs } from './render/glbRegistry';
 import { HudController } from './ui/hud';
 import { Minimap } from './ui/minimap';
 
@@ -48,6 +49,19 @@ const hud = new HudController({
     if (!engine || engine.gameOver || isAiTurnRunning) return;
     sound.turn();
     clearSelection();
+    const nextHuman = engine.getNextHotseatHuman();
+    if (nextHuman) {
+      const turnNum = engine.turn;
+      hud.showHotseatHandoff(nextHuman, turnNum, () => {
+        if (!engine || !scene3d) return;
+        engine.switchToHumanTribe(nextHuman, true);
+        sound.setMusicTheme(nextHuman);
+        const cap = engine.getPlayerCities(nextHuman).find((c) => c.isCapital) ?? engine.getPlayerCities(nextHuman)[0];
+        if (cap) scene3d.focusOnTile(cap.tileKey);
+        hud.refresh(false);
+      });
+      return;
+    }
     void runAnimatedAiPhase();
   },
   onSkipAiTurn() {
@@ -172,7 +186,7 @@ async function runAnimatedAiPhase(): Promise<void> {
   try {
     for (const tribeId of activeEngine.activeTribes) {
       if (engine !== activeEngine || activeEngine.gameOver) break;
-      if (tribeId === activeEngine.humanTribe) continue;
+      if (activeEngine.players[tribeId].isHuman) continue;
       if (!activeEngine.players[tribeId].alive) continue;
 
       if (!skipAiAnimation) {
@@ -197,6 +211,17 @@ async function runAnimatedAiPhase(): Promise<void> {
 
     if (engine === activeEngine) {
       activeEngine.finishAiPhaseAndStartHumanTurn();
+      if (activeEngine.isHotseatMatch() && !activeEngine.gameOver) {
+        const nextTribe = activeEngine.humanTribe;
+        sound.setMusicTheme(nextTribe);
+        hud.showHotseatHandoff(nextTribe, activeEngine.turn, () => {
+          const cap =
+            activeEngine.getPlayerCities(nextTribe).find((c) => c.isCapital) ??
+            activeEngine.getPlayerCities(nextTribe)[0];
+          if (cap) scene3d?.focusOnTile(cap.tileKey);
+          hud.refresh(false);
+        });
+      }
     }
   } finally {
     if (engine === activeEngine) {
@@ -440,6 +465,8 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (hud.isTechDetailOpen()) {
       hud.closeTechDetail();
+    } else if (!document.getElementById('codex-modal')!.classList.contains('hidden')) {
+      hud.toggleCodexModal(false);
     } else if (!document.getElementById('tech-modal')!.classList.contains('hidden')) {
       hud.toggleTechModal(false);
     } else if (hud.isStartScreenOpen() && !engine.gameOver) {
@@ -452,11 +479,13 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
-  if (hud.isModalOpen() && e.key.toLowerCase() !== 't') return;
+  if (hud.isModalOpen() && e.key.toLowerCase() !== 't' && e.key.toLowerCase() !== 'c') return;
   if (isAiTurnRunning) return;
 
   if (e.key.toLowerCase() === 't') {
     hud.toggleTechModal();
+  } else if (e.key.toLowerCase() === 'c') {
+    hud.toggleCodexModal();
   } else if (e.key.toLowerCase() === 'q') {
     scene3d?.rotateCamera(-Math.PI / 8);
   } else if (e.key.toLowerCase() === 'e') {
@@ -487,8 +516,11 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-// Initialize freestanding Blood WebAssembly kernel (non-blocking, auto-falls back to TS)
+// Initialize freestanding Blood WebAssembly kernel + preload Blender 3D chibi GLB models!
 void bloodKernel.init('./hexonia_blood.wasm');
+preloadHexoniaGlbs(() => {
+  scene3d?.rebuildAll();
+});
 
 // Preview 3D map behind title screen (autoSave=false so it never overwrites saved match!)
 const previewEngine = new GameEngine(

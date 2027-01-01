@@ -19,9 +19,11 @@
 - **2-Layer Active Fog of War & Stealth**: Unexplored clouds → Explored shroud → Active sight (mountains grant +1 sight; Assassins stay concealed in forests/mountains unless enemies are adjacent).
 - **Rich 4X Mechanics**: City development & upgrades, Trade Roads & Naval Trade Routes, City Walls, Ancient Ruins, Unit Disbanding, Building Clearing, Veteran promotions, and Fair Move Undo.
 - **Customizable Matches**: Choose **2–4 Tribes**, **Map Size** (*Small / Normal / Large*), **Map Type** (*Continents / Pangaea / Archipelago*), **Difficulty** (*Easy / Normal / Hard*), and **Victory Mode** (*Domination / 30-Turn Score*).
-- **Tactical AI & Animated Turns**: AI builds Roads, fortifies Cities with Walls, optimizes adjacency buildings, kites with ranged units, retreats after cavalry strikes, and animates visible enemy moves with a one-click Skip button.
-- **🩸 Blood WebAssembly Compute Kernel (`~10 KB`, 0 Host Imports)**: Core hex distance, bit-exact combat calculator (with knockback crush), and Dijkstra pathfinding compiled directly from [Blood](https://github.com/anomalyco/blood) (`blood-kernel/kernel.blood`) to `wasm32-unknown-unknown`, with automatic TypeScript fallback and an interactive **Blood WASM vs JS** benchmark panel inside the HUD (`🩸 Blood`).
-- **Mobile & PWA Ready**: Touch pinch-to-zoom/rotate, 2-tap combat preview confirmation on touchscreens, responsive minimap, persistent autosave & audio preferences, and WebAudio tribe-themed soundtracks.
+- **Sculpted 3D Chibi & Guardian `.glb` Models (Blender 5.3)**: 29 custom-sculpted low-poly glTF models with UV-mapped cartoon chibi faces, socketed tribe-specific headgear (*Frelia Knight Crest, Arthunion Royal Crown, Arabis Coiled Turban, Hann Joseon Kasa*), sculpted warhorses, 8 boss-tier Guardians (*Stone Golem, Griffin, Ifrit, Tiger, Oracle, Priest, Genie, Priestess*), and sculpted wooden warships + Hann Dragon Turtle Ship.
+- **Pass & Play Hotseat Multiplayer (1–4 Humans)**: Play solo against AI or share a PC/phone with up to 4 human rulers, complete with a Fog-of-War privacy handoff curtain between turns.
+- **Turn-by-Turn War Replay & Unit Codex**: Scrub or auto-play the entire conquest on an interactive minimap timeline after game over, and inspect all 22 units & Guardians via the in-game **📖 Codex (`C`)**.
+- **🩸 Blood WebAssembly Tactical AI & Compute Kernel (`~14 KB`, 0 Host Imports)**: Core hex distance, bit-exact combat calculator (with knockback crush), Dijkstra pathfinding, **per-hex enemy Threat Map**, and **batch tactical AI candidate evaluator** compiled directly from [Blood](https://github.com/anomalyco/blood) (`blood-kernel/kernel.blood`) to `wasm32-unknown-unknown`, with automatic TypeScript fallback and an interactive **Blood WASM vs JS** benchmark panel inside the HUD (`🩸 Blood`).
+- **3D Visual Juice & Mobile/PWA Ready**: Combat micro-shake, Guardian golden summoning sky-beams, rising smoke on upgraded cities, touch pinch-to-zoom/rotate, 2-tap combat preview confirmation on touchscreens, persistent autosave, and WebAudio tribe-themed soundtracks.
 
 ---
 
@@ -34,6 +36,7 @@
 | **Rotate Camera** | Right-drag or `Q` / `E` | 2-finger twist |
 | **Zoom** | Mouse wheel | 2-finger pinch |
 | **Tech Tree** | `T` | 📚 Tech button |
+| **Unit Codex** | `C` | 📖 Codex button |
 | **Next Ready Unit** | `Tab` | 🧭 Next button |
 | **Undo Move** | `Z` | ↩ Undo button |
 | **End Turn** | `Enter` (double-tap if units still ready) | END TURN button |

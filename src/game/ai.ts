@@ -1,3 +1,4 @@
+import { bloodKernel } from './bloodKernel';
 import { BUILDINGS, TECHS, TRAINABLE_UNITS, UNITS } from './data';
 import { GameEngine } from './engine';
 import { hexDist, hexKey, hexNeighbors } from './hex';
@@ -444,15 +445,69 @@ function tryAttackBestTarget(
   return false;
 }
 
+function buildEnemyThreatMap(engine: GameEngine, tribeId: TribeId, visible: Set<string>): Int32Array | null {
+  const enemies = Array.from(engine.units.values()).filter(
+    (u) => u.ownerId !== tribeId && engine.isUnitVisibleTo(u, tribeId, visible)
+  );
+  const n = enemies.length;
+  const eq = new Int32Array(n);
+  const er = new Int32Array(n);
+  const eatk = new Int32Array(n);
+  const erng = new Int32Array(n);
+  const erch = new Int32Array(n);
+  for (let i = 0; i < n; i++) {
+    const e = enemies[i];
+    const st = engine.getEffectiveStats(e);
+    eq[i] = e.q;
+    er[i] = e.r;
+    eatk[i] = st.attack;
+    erng[i] = st.range;
+    erch[i] = st.move + st.range;
+  }
+  const wasmThreat = bloodKernel.computeThreatMap(engine.radius, eq, er, eatk, erng, erch);
+  if (wasmThreat) return wasmThreat;
+
+  // TypeScript fallback when Blood WASM is paused
+  const side = engine.radius * 2 + 1;
+  const out = new Int32Array(side * side);
+  for (let qOff = 0; qOff < side; qOff++) {
+    const q = qOff - engine.radius;
+    for (let rOff = 0; rOff < side; rOff++) {
+      const r = rOff - engine.radius;
+      let acc = 0;
+      for (let i = 0; i < n; i++) {
+        const d = hexDist({ q, r }, { q: eq[i], r: er[i] });
+        if (d <= erch[i]) acc += d <= erng[i] ? eatk[i] * 2 : eatk[i];
+      }
+      out[qOff * side + rOff] = acc;
+    }
+  }
+  return out;
+}
+
 function pickBestMoveTile(engine: GameEngine, unit: Unit, reachable: string[]): string | null {
   const tribeId = unit.ownerId;
   const p = engine.players[tribeId];
   const stats = engine.getEffectiveStats(unit);
+  const def = UNITS[unit.type];
   const isRanged = stats.range >= 2;
+  const isHard = engine.config.difficulty === 'hard';
+  const isEasy = engine.config.difficulty === 'easy';
+  const canRush = def.abilities.includes('rush');
+  const hasRampage = def.abilities.includes('rampage');
   const visible = engine.getVisibleTiles(tribeId);
-  const noiseScale = engine.config.difficulty === 'easy' ? 5 : 2;
+  const noiseScale = isEasy ? 5 : 2;
 
   const goals: Array<{ q: number; r: number; weight: number; isEnemyUnit?: boolean }> = [];
+  const threatenedOwnCities = new Set<string>();
+
+  const visibleEnemies: Unit[] = [];
+  for (const u of engine.units.values()) {
+    if (u.ownerId !== tribeId && engine.isUnitVisibleTo(u, tribeId, visible)) {
+      visibleEnemies.push(u);
+      goals.push({ q: u.q, r: u.r, weight: 24, isEnemyUnit: true });
+    }
+  }
 
   for (const c of engine.cities.values()) {
     if (c.ownerId !== tribeId) {
@@ -461,6 +516,8 @@ function pickBestMoveTile(engine: GameEngine, unit: Unit, reachable: string[]): 
         r: c.r,
         weight: c.ownerId === null ? 44 : c.isCapital ? 52 : 40,
       });
+    } else if (visibleEnemies.some((e) => hexDist(c, e) <= 3)) {
+      threatenedOwnCities.add(c.tileKey);
     }
   }
   for (const t of engine.tiles.values()) {
@@ -469,11 +526,97 @@ function pickBestMoveTile(engine: GameEngine, unit: Unit, reachable: string[]): 
     }
   }
 
-  const visibleEnemies: Unit[] = [];
-  for (const u of engine.units.values()) {
-    if (u.ownerId !== tribeId && engine.isUnitVisibleTo(u, tribeId, visible)) {
-      visibleEnemies.push(u);
-      goals.push({ q: u.q, r: u.r, weight: 24, isEnemyUnit: true });
+  // Use Blood WASM v5.0 Tactical Threat Map + Batch Candidate Evaluator on Normal/Hard!
+  if (!isEasy && bloodKernel.isActive() && reachable.length > 0 && reachable.length <= 256) {
+    const threatMap = buildEnemyThreatMap(engine, tribeId, visible);
+    const side = engine.radius * 2 + 1;
+    const n = reachable.length;
+    const flags = new Uint32Array(n);
+    const threat = new Int32Array(n);
+    const goalDist = new Int32Array(n);
+    const bestKill = new Int32Array(n);
+    const bestDmg = new Int32Array(n);
+    const bestCtr = new Int32Array(n);
+
+    for (let i = 0; i < n; i++) {
+      const rk = reachable[i];
+      const rt = engine.tiles.get(rk)!;
+      const city = engine.getCityAt(rk);
+      let fl = 0;
+      if (city && city.ownerId !== tribeId) fl |= 1;
+      if (rt.hasRuins) fl |= 2;
+      if (threatenedOwnCities.has(rk)) fl |= 4;
+      if (rt.terrain === 'forest' || rt.terrain === 'mountain') fl |= 8;
+      if (rt.hasRoad) fl |= 16;
+
+      let fogCnt = 0;
+      for (const nc of hexNeighbors(rt)) {
+        const nk = hexKey(nc.q, nc.r);
+        if (engine.tiles.has(nk) && !p.explored.has(nk)) fogCnt++;
+      }
+      fl |= (Math.min(6, fogCnt) & 15) << 8;
+      flags[i] = fl >>> 0;
+
+      const idx = (rt.q + engine.radius) * side + (rt.r + engine.radius);
+      threat[i] = threatMap && idx >= 0 && idx < threatMap.length ? threatMap[idx] : 0;
+
+      let bestGd = 20;
+      for (const g of goals) {
+        const d = hexDist(rt, g);
+        const effD = isRanged && g.isEnemyUnit ? Math.abs(d - stats.range) : d;
+        if (effD < bestGd) bestGd = effD;
+      }
+      goalDist[i] = bestGd;
+
+      // Lookahead combat evaluation if this unit can strike after moving (Rush units)
+      let bKill = 0;
+      let bDmg = 0;
+      let bCtr = 0;
+      if (canRush && visibleEnemies.length > 0) {
+        const origQ = unit.q;
+        const origR = unit.r;
+        const origKey = unit.tileKey;
+        unit.q = rt.q;
+        unit.r = rt.r;
+        unit.tileKey = rk;
+        for (const e of visibleEnemies) {
+          const d = hexDist(rt, e);
+          if (d >= 1 && d <= stats.range) {
+            const prev = engine.previewCombat(unit, e.tileKey);
+            if (prev) {
+              const tot = prev.attackerDamage + prev.knockbackCrushDamage;
+              const killVal = prev.willKill ? (hasRampage ? 2 : 1) : 0;
+              if (killVal > bKill || (killVal === bKill && tot - prev.defenderCounter > bDmg - bCtr)) {
+                bKill = killVal;
+                bDmg = tot;
+                bCtr = prev.defenderCounter;
+              }
+            }
+          }
+        }
+        unit.q = origQ;
+        unit.r = origR;
+        unit.tileKey = origKey;
+      }
+      bestKill[i] = bKill;
+      bestDmg[i] = bDmg;
+      bestCtr[i] = bCtr;
+    }
+
+    const res = bloodKernel.pickAiMove(
+      flags,
+      threat,
+      goalDist,
+      bestKill,
+      bestDmg,
+      bestCtr,
+      unit.hp,
+      unit.maxHp,
+      stats.range,
+      isHard
+    );
+    if (res && res.bestIdx >= 0 && res.bestIdx < n) {
+      return reachable[res.bestIdx];
     }
   }
 

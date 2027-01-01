@@ -3,7 +3,7 @@
 /// and live Blood WASM vs JS tactical benchmarking directly inside the browser.
 namespace hexonia.kernel
 
-pub const HEX_VERSION_TAG: u32 = 0x0401_0030
+pub const HEX_VERSION_TAG: u32 = 0x0500_0030
 
 // Pointy-top axial direction offsets (E, NE, NW, W, SW, SE)
 priv const DIR_Q: [i32; 6] = [1, 1, 0, -1, -1, 0]
@@ -313,6 +313,165 @@ pub fn hex_bench_tactical(iters: u32, seed: u32) -> u32 {
     acc
 }
 
+/// Computes per-hex incoming enemy threat map across the entire board in WebAssembly.
+/// Each enemy contributes its effective attack pressure to tiles within `enemy_reach[e]`
+/// (weighted 2x when within immediate strike range `enemy_range[e]`).
+@export("hex_threat_map")
+pub fn hex_threat_map(
+    radius: i32,
+    enemy_count: i32,
+    enemy_q: [i32],
+    enemy_r: [i32],
+    enemy_atk: [i32],
+    enemy_range: [i32],
+    enemy_reach: [i32],
+    mut out_threat: [i32]
+) -> i32 {
+    let side: i32 = radius * 2 + 1
+    let total: i32 = side * side
+    if radius <= 0 || total <= 0 { return 0 }
+    let total_u: u64 = total.to_u64()
+    if out_threat.len() < total_u { return 0 }
+
+    for i in 0..total_u {
+        out_threat[i] = 0
+    }
+    if enemy_count <= 0 { return 0 }
+    let ec_u: u64 = enemy_count.to_u64()
+    if enemy_q.len() < ec_u || enemy_r.len() < ec_u || enemy_atk.len() < ec_u || enemy_range.len() < ec_u || enemy_reach.len() < ec_u {
+        return 0
+    }
+
+    let max_threat: i32 = 0
+    for q_off in 0..side {
+        let q: i32 = q_off - radius
+        for r_off in 0..side {
+            let r: i32 = r_off - radius
+            let idx: u64 = (q_off * side + r_off).to_u64()
+            let acc: i32 = 0
+            for e in 0..ec_u {
+                let d: i32 = hex_dist(q, r, enemy_q[e], enemy_r[e])
+                let reach: i32 = enemy_reach[e]
+                if d <= reach {
+                    let atk: i32 = enemy_atk[e]
+                    if d <= enemy_range[e] {
+                        acc += atk * 2
+                    } else {
+                        acc += atk
+                    }
+                }
+            }
+            out_threat[idx] = acc
+            if acc > max_threat {
+                max_threat = acc
+            }
+        }
+    }
+    max_threat
+}
+
+/// Batch Tactical Move+Combat Evaluator inside Blood WASM.
+/// Evaluates `cand_count` candidate destination tiles and returns the index of the best move.
+/// `cand_flags[i]`:
+///   bit 0 (1)   : neutral/enemy city capture
+///   bit 1 (2)   : ancient ruins
+///   bit 2 (4)   : own threatened city defense
+///   bit 3 (8)   : defensive terrain (forest/mountain)
+///   bit 4 (16)  : has road
+///   bits 8..11  : adjacent unexplored fog tile count (0..6)
+@export("hex_ai_pick_move")
+pub fn hex_ai_pick_move(
+    cand_count: i32,
+    cand_flags: [u32],
+    cand_threat: [i32],
+    cand_goal_dist: [i32],
+    cand_best_kill: [i32],
+    cand_best_dmg: [i32],
+    cand_best_ctr: [i32],
+    unit_hp: i32,
+    unit_max_hp: i32,
+    unit_range: i32,
+    is_hard: i32,
+    mut out_scores: [i32]
+) -> i32 {
+    if cand_count <= 0 { return -1 }
+    let n: u64 = cand_count.to_u64()
+    if cand_flags.len() < n || cand_threat.len() < n || cand_goal_dist.len() < n || cand_best_kill.len() < n || cand_best_dmg.len() < n || cand_best_ctr.len() < n || out_scores.len() < n {
+        return -1
+    }
+
+    let best_idx: i32 = 0
+    let best_score: i32 = -1000000
+    let safe_max: i32 = max_i32(1, unit_max_hp)
+    let hp_pct: i32 = (unit_hp * 100) / safe_max
+    let survival_weight: i32 = if is_hard != 0 { 16 } else { 8 }
+
+    for i in 0..n {
+        let fl: u32 = cand_flags[i]
+        let threat: i32 = cand_threat[i]
+        let gdist: i32 = cand_goal_dist[i]
+        let kill_flag: i32 = cand_best_kill[i]
+        let dmg: i32 = cand_best_dmg[i]
+        let ctr: i32 = cand_best_ctr[i]
+
+        let score: i32 = 0
+
+        // Strategic objectives
+        if (fl & 1u32) != 0u32 { score += 165 }
+        if (fl & 2u32) != 0u32 { score += 95 }
+        if (fl & 4u32) != 0u32 { score += 55 }
+        if (fl & 8u32) != 0u32 { score += 14 }
+        if (fl & 16u32) != 0u32 { score += 5 }
+
+        let fog_cnt: i32 = ((fl >> 8) & 15u32).to_i32()
+        score += min_i32(6, fog_cnt) * 6
+
+        // Goal pull
+        score += max_i32(-80, 60 - gdist * 9)
+
+        // Combat lookahead from this tile
+        score += dmg * 4 - ctr * 3
+        if kill_flag == 1 {
+            score += 68
+        } else if kill_flag >= 2 {
+            // Rampage / multi-kill chain opportunity!
+            score += 112
+        }
+
+        // Threat-map survival intelligence (prevents feeding wounded units to enemies)
+        let rem_after_ctr: i32 = unit_hp - ctr
+        if rem_after_ctr <= 0 {
+            score -= if (fl & 1u32) != 0u32 { 25 } else { 95 }
+        } else if threat > 0 {
+            let eff_threat: i32 = if (fl & 8u32) != 0u32 { (threat * 75) / 100 } else { threat }
+            if eff_threat >= rem_after_ctr * 2 {
+                score -= survival_weight * 5
+            } else if eff_threat >= rem_after_ctr {
+                score -= survival_weight * 3
+            } else {
+                score -= (eff_threat * survival_weight) / max_i32(10, safe_max)
+            }
+        }
+
+        // Wounded units strongly prefer low-threat defensive ground
+        if hp_pct < 45 && threat == 0 {
+            score += 24
+        }
+
+        // Ranged kiting bonus: dealing damage from a zero/low threat hex
+        if unit_range >= 2 && dmg > 0 && threat <= 12 {
+            score += 34
+        }
+
+        out_scores[i] = score
+        if score > best_score {
+            best_score = score
+            best_idx = i.to_i32()
+        }
+    }
+    best_idx
+}
+
 /// Keep-alive entry anchor for `--emit cdylib --target wasm32-unknown-unknown`
 @export("hex_root")
 pub fn root(flag: u32) -> u32 {
@@ -324,6 +483,21 @@ pub fn root(flag: u32) -> u32 {
         let board: [u8; 9] = [3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8]
         let out: [u8; 9] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
         let _ = hex_dijkstra_reachable(1, board, 4, 0u32, 1, 2, mut out)
+        let eq: [i32; 1] = [0]
+        let er: [i32; 1] = [0]
+        let eatk: [i32; 1] = [10]
+        let erng: [i32; 1] = [1]
+        let erch: [i32; 1] = [2]
+        let thr: [i32; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+        let _ = hex_threat_map(1, 1, eq, er, eatk, erng, erch, mut thr)
+        let cf: [u32; 1] = [1u32]
+        let ct: [i32; 1] = [0]
+        let cg: [i32; 1] = [1]
+        let ck: [i32; 1] = [1]
+        let cd: [i32; 1] = [12]
+        let cc: [i32; 1] = [3]
+        let cs: [i32; 1] = [0]
+        let _ = hex_ai_pick_move(1, cf, ct, cg, ck, cd, cc, 20, 20, 1, 1, mut cs)
         let _ = hex_bench_tactical(1u32, 1u32)
     }
     HEX_VERSION_TAG

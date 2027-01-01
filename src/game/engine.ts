@@ -10,6 +10,7 @@ import {
   GameConfig,
   GameEvent,
   PlayerState,
+  ReplaySnapshot,
   SerializedGameState,
   TechId,
   Tile,
@@ -39,6 +40,7 @@ interface MoveUndoSnapshot {
 export class GameEngine {
   config: GameConfig;
   activeTribes: TribeId[];
+  activeHumanTribe: TribeId;
   turn = 1;
   maxTurns: number;
   radius = 8;
@@ -51,6 +53,7 @@ export class GameEngine {
   gameOver = false;
   events: GameEvent[] = [];
   turnLog: string[] = [];
+  replayHistory: ReplaySnapshot[] = [];
   revealAllForPreview = false;
 
   private autoSave = true;
@@ -68,14 +71,17 @@ export class GameEngine {
           ...savedState.config,
           mapType: savedState.config.mapType ?? 'continents',
           tribeCount: savedState.config.tribeCount ?? 4,
+          humanCount: savedState.config.humanCount ?? 1,
         }
       : {
           ...config,
           mapType: config.mapType ?? 'continents',
           tribeCount: config.tribeCount ?? 4,
+          humanCount: config.humanCount ?? 1,
         };
     this.maxTurns = this.config.mode === 'score' ? 30 : 999;
     this.activeTribes = this.resolveActiveTribes(savedState?.activeTribes);
+    this.activeHumanTribe = savedState?.activeHumanTribe ?? this.config.playerTribe;
     this.players = {} as Record<TribeId, PlayerState>;
 
     if (savedState) {
@@ -133,6 +139,7 @@ export class GameEngine {
       savedAt: Date.now(),
       config: this.config,
       activeTribes: [...this.activeTribes],
+      activeHumanTribe: this.activeHumanTribe,
       turn: this.turn,
       maxTurns: this.maxTurns,
       radius: this.radius,
@@ -140,6 +147,7 @@ export class GameEngine {
       winner: this.winner,
       gameOver: this.gameOver,
       turnLog: [...this.turnLog],
+      replayHistory: this.replayHistory.slice(-60),
       tiles: Array.from(this.tiles.values()),
       cities: Array.from(this.cities.values()).map((c) => ({
         ...c,
@@ -176,6 +184,8 @@ export class GameEngine {
     this.winner = s.winner;
     this.gameOver = s.gameOver;
     this.turnLog = s.turnLog ? [...s.turnLog] : [];
+    this.replayHistory = s.replayHistory ? [...s.replayHistory] : [];
+    this.activeHumanTribe = s.activeHumanTribe ?? s.config.playerTribe;
     this.lastUndo = null;
     this.tiles.clear();
     for (const t of s.tiles) this.tiles.set(t.key, { ...t });
@@ -346,11 +356,15 @@ export class GameEngine {
     this.gameOver = false;
     this.events = [];
     this.turnLog = [];
+    this.replayHistory = [];
+    const desiredHumans = Math.min(this.activeTribes.length, Math.max(1, this.config.humanCount ?? 1));
+    const humanTribeSet = new Set<TribeId>(this.activeTribes.slice(0, desiredHumans));
+    this.activeHumanTribe = this.config.playerTribe;
 
     for (const tribeId of TRIBE_LIST) {
       const isActive = this.activeTribes.includes(tribeId);
       const def = TRIBES[tribeId];
-      const isHuman = tribeId === this.config.playerTribe;
+      const isHuman = isActive && humanTribeSet.has(tribeId);
       const diffBonus = !isHuman && this.config.difficulty === 'hard' ? 4 : 0;
       const startGold = isActive ? 5 + (def.startingExtraGold ?? 0) + diffBonus : 0;
 
@@ -393,15 +407,71 @@ export class GameEngine {
     }
 
     this.recomputeScores();
+    this.recordReplaySnapshot();
     this.saveToStorage();
   }
 
   get humanTribe(): TribeId {
-    return this.config.playerTribe;
+    return this.activeHumanTribe;
   }
 
   get humanPlayer(): PlayerState {
     return this.players[this.humanTribe];
+  }
+
+  get aliveHumanTribes(): TribeId[] {
+    return this.activeTribes.filter((t) => this.players[t].isHuman && this.players[t].alive);
+  }
+
+  isHotseatMatch(): boolean {
+    return this.activeTribes.filter((t) => this.players[t].isHuman).length > 1;
+  }
+
+  getNextHotseatHuman(): TribeId | null {
+    const humans = this.aliveHumanTribes;
+    if (humans.length <= 1) return null;
+    const idx = humans.indexOf(this.activeHumanTribe);
+    if (idx < 0 || idx >= humans.length - 1) return null;
+    return humans[idx + 1];
+  }
+
+  switchToHumanTribe(tribeId: TribeId, startTurnNow = true): void {
+    if (!this.players[tribeId]?.isHuman || !this.players[tribeId].alive) return;
+    this.clearUndo();
+    this.activeHumanTribe = tribeId;
+    if (startTurnNow) {
+      this.startTribeTurn(tribeId);
+      this.pushEvent({ type: 'turn', tribeId, message: `${TRIBES[tribeId].name}'s Turn (Turn ${this.turn})` });
+    }
+    this.recomputeScores();
+    this.emitChange();
+  }
+
+  recordReplaySnapshot(): void {
+    const scores = {} as Record<TribeId, number>;
+    for (const tid of TRIBE_LIST) scores[tid] = this.players[tid]?.score ?? 0;
+    const snap: ReplaySnapshot = {
+      turn: this.turn,
+      cities: Array.from(this.cities.values()).map((c) => ({
+        q: c.q,
+        r: c.r,
+        ownerId: c.ownerId,
+        isCapital: c.isCapital,
+      })),
+      units: Array.from(this.units.values()).map((u) => ({
+        q: u.q,
+        r: u.r,
+        ownerId: u.ownerId,
+      })),
+      scores,
+    };
+    const last = this.replayHistory[this.replayHistory.length - 1];
+    if (last && last.turn === this.turn) {
+      this.replayHistory[this.replayHistory.length - 1] = snap;
+    } else {
+      this.replayHistory.push(snap);
+      if (this.replayHistory.length > 60) this.replayHistory.shift();
+    }
   }
 
   getTile(key: string): Tile | undefined {
@@ -1993,6 +2063,8 @@ export class GameEngine {
     this.clearUndo();
     if (!this.gameOver) {
       this.turn += 1;
+      const firstHuman = this.aliveHumanTribes[0];
+      if (firstHuman) this.activeHumanTribe = firstHuman;
       if (this.config.mode === 'score' && this.turn > this.maxTurns) {
         this.finishByScore();
       } else {
@@ -2001,6 +2073,7 @@ export class GameEngine {
       }
     }
     this.recomputeScores();
+    this.recordReplaySnapshot();
     this.emitChange();
   }
 
@@ -2011,7 +2084,7 @@ export class GameEngine {
     this.beginBatch();
     try {
       for (const tribeId of this.activeTribes) {
-        if (tribeId === this.humanTribe) continue;
+        if (this.players[tribeId].isHuman) continue;
         if (!this.players[tribeId].alive) continue;
         this.startTribeTurn(tribeId);
         if (this.gameOver) break;
@@ -2021,6 +2094,8 @@ export class GameEngine {
 
       if (!this.gameOver) {
         this.turn += 1;
+        const firstHuman = this.aliveHumanTribes[0];
+        if (firstHuman) this.activeHumanTribe = firstHuman;
         if (this.config.mode === 'score' && this.turn > this.maxTurns) {
           this.finishByScore();
         } else {
@@ -2030,6 +2105,7 @@ export class GameEngine {
       }
 
       this.recomputeScores();
+      this.recordReplaySnapshot();
       this.dirtyDuringBatch = true;
     } finally {
       this.endBatch();
@@ -2075,9 +2151,10 @@ export class GameEngine {
       }
     }
 
-    if (!this.players[this.humanTribe].alive) {
+    if (this.aliveHumanTribes.length === 0) {
       this.gameOver = true;
       this.winner = aliveTribes[0] ?? null;
+      this.recordReplaySnapshot();
       this.pushEvent({ type: 'defeat', message: `Your tribe has fallen!` });
     }
   }

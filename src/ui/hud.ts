@@ -1,7 +1,9 @@
 import { bloodKernel, BloodBenchResult } from '../game/bloodKernel';
 import { BUILDINGS, RESOURCE_INFO, TECH_BANDS, TECHS, TRAINABLE_UNITS, TRIBES, TRIBE_LIST, UNITS } from '../game/data';
 import { GameEngine } from '../game/engine';
+import { hexToWorld } from '../game/hex';
 import { sound } from '../game/sound';
+import { getGlbLoadProgress } from '../render/glbRegistry';
 import {
   BuildingType,
   CombatPreview,
@@ -55,9 +57,14 @@ export class HudController {
     mapSize: 'normal',
     mapType: 'continents',
     tribeCount: 4,
+    humanCount: 1,
     difficulty: 'normal',
     mode: 'domination',
   };
+  private hotseatReadyCb: (() => void) | null = null;
+  private replayTimerId: number | null = null;
+  private replayFrameIdx = 0;
+  private codexCategory: 'all' | 'core' | 'unique' | 'guardian' = 'all';
 
   private topHud = document.getElementById('top-hud')!;
   private bottomHud = document.getElementById('bottom-hud')!;
@@ -66,6 +73,8 @@ export class HudController {
   private techDetailOverlay = document.getElementById('tech-detail-overlay')!;
   private techDetailCard = document.getElementById('tech-detail-card')!;
   private upgradeModal = document.getElementById('upgrade-modal')!;
+  private hotseatModal = document.getElementById('hotseat-modal')!;
+  private codexModal = document.getElementById('codex-modal')!;
   private gameoverModal = document.getElementById('gameover-modal')!;
   private leaderboardPanel = document.getElementById('leaderboard-panel')!;
   private bloodPanel = document.getElementById('blood-panel')!;
@@ -133,12 +142,14 @@ export class HudController {
       `
       : '';
 
+    const glb = getGlbLoadProgress();
     body.innerHTML = `
       <div class="blood-kv"><span>Engine:</span>${statusText}</div>
       <div class="blood-kv"><span>Version:</span><strong>${bloodKernel.versionHex || '—'}</strong></div>
-      <div class="blood-kv"><span>Host Imports:</span><strong>0 (Freestanding)</strong></div>
+      <div class="blood-kv"><span>3D Models:</span><strong style="color:#7dd3fc">${glb.loaded}/${glb.total} Blender GLB</strong></div>
       <div class="blood-kv"><span>Combat Calls:</span><strong>${bloodKernel.calls.combat.toLocaleString()}</strong></div>
       <div class="blood-kv"><span>Dijkstra Calls:</span><strong>${bloodKernel.calls.pathfinding.toLocaleString()}</strong></div>
+      <div class="blood-kv"><span>AI Brain Calls:</span><strong style="color:#fde047">${bloodKernel.calls.ai.toLocaleString()}</strong></div>
       <div class="blood-actions">
         <button id="btn-blood-toggle" class="btn btn-secondary" ${bloodKernel.ready ? '' : 'disabled'}>
           ${bloodKernel.enabled ? '⏸ Switch to TS' : '▶ Enable Blood WASM'}
@@ -258,7 +269,7 @@ export class HudController {
     }
 
     document.querySelectorAll<HTMLElement>('.seg-group').forEach((group) => {
-      const setting = group.dataset.setting as 'mapSize' | 'mapType' | 'tribeCount' | 'difficulty' | 'mode';
+      const setting = group.dataset.setting as 'mapSize' | 'mapType' | 'tribeCount' | 'humanCount' | 'difficulty' | 'mode';
       group.querySelectorAll<HTMLButtonElement>('button').forEach((btn) => {
         btn.addEventListener('click', () => {
           sound.click();
@@ -268,6 +279,7 @@ export class HudController {
           if (setting === 'mapSize') this.setupConfig.mapSize = val as MapSize;
           if (setting === 'mapType') this.setupConfig.mapType = val as MapType;
           if (setting === 'tribeCount') this.setupConfig.tribeCount = Number(val) as TribeCount;
+          if (setting === 'humanCount') this.setupConfig.humanCount = Number(val) as 1 | 2 | 3 | 4;
           if (setting === 'difficulty') this.setupConfig.difficulty = val as Difficulty;
           if (setting === 'mode') this.setupConfig.mode = val as GameMode;
         });
@@ -294,8 +306,53 @@ export class HudController {
 
     document.getElementById('btn-play-again')!.addEventListener('click', () => {
       sound.click();
+      this.stopReplay();
       this.gameoverModal.classList.add('hidden');
       this.showStartMenu(false);
+    });
+
+    document.getElementById('btn-hotseat-ready')!.addEventListener('click', () => {
+      sound.levelUp();
+      this.hotseatModal.classList.add('hidden');
+      const cb = this.hotseatReadyCb;
+      this.hotseatReadyCb = null;
+      cb?.();
+    });
+
+    document.getElementById('btn-codex')!.addEventListener('click', () => {
+      sound.click();
+      this.toolsGroup.classList.remove('open');
+      this.toggleCodexModal(true);
+    });
+    document.getElementById('btn-close-codex')!.addEventListener('click', () => {
+      sound.click();
+      this.toggleCodexModal(false);
+    });
+    this.codexModal.addEventListener('click', (e) => {
+      if (e.target === this.codexModal) {
+        sound.click();
+        this.toggleCodexModal(false);
+      }
+    });
+    document.querySelectorAll<HTMLButtonElement>('#codex-tabs .codex-tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        sound.click();
+        this.codexCategory = tab.dataset.cat as 'all' | 'core' | 'unique' | 'guardian';
+        document.querySelectorAll('#codex-tabs .codex-tab').forEach((el) => el.classList.remove('active'));
+        tab.classList.add('active');
+        this.renderCodex();
+      });
+    });
+
+    document.getElementById('btn-replay-toggle')!.addEventListener('click', () => {
+      sound.click();
+      if (this.replayTimerId !== null) this.stopReplay();
+      else this.startReplay();
+    });
+    document.getElementById('replay-slider')!.addEventListener('input', (e) => {
+      this.stopReplay();
+      this.replayFrameIdx = Number((e.target as HTMLInputElement).value);
+      this.drawReplayFrame(this.replayFrameIdx);
     });
   }
 
@@ -398,11 +455,70 @@ export class HudController {
     }
   }
 
+  toggleCodexModal(open?: boolean): void {
+    const show = open ?? this.codexModal.classList.contains('hidden');
+    if (show) {
+      this.codexModal.classList.remove('hidden');
+      this.renderCodex();
+    } else {
+      this.codexModal.classList.add('hidden');
+    }
+  }
+
+  private renderCodex(): void {
+    const grid = document.getElementById('codex-grid')!;
+    const allUnits = Object.values(UNITS).filter((u) => {
+      if (this.codexCategory === 'guardian') return Boolean(u.isGuardian);
+      if (this.codexCategory === 'unique') return Boolean(u.tribeOnly && !u.isGuardian);
+      if (this.codexCategory === 'core') return !u.isGuardian && !u.tribeOnly;
+      return true;
+    });
+    grid.innerHTML = allUnits
+      .map((u) => {
+        const badge = u.isGuardian
+          ? '👑 Guardian'
+          : u.tribeOnly
+            ? `⭐ ${TRIBES[u.tribeOnly].name}`
+            : `🪙 ${u.cost}`;
+        const ab = u.abilities.length ? u.abilities.map((a) => a.toUpperCase()).join(' • ') : 'STANDARD';
+        return `
+          <div class="codex-card ${u.isGuardian ? 'guardian' : ''}">
+            <div class="codex-card-top">
+              <span class="codex-name">${u.name}</span>
+              <span class="codex-cost">${badge}</span>
+            </div>
+            <div class="codex-stats">
+              <span>❤️ ${u.stats.hp}</span>
+              <span>⚔️ ${u.stats.attack}</span>
+              <span>🛡️ ${u.stats.defense}</span>
+              <span>👟 ${u.stats.move}</span>
+              <span>🎯 R${u.stats.range}</span>
+            </div>
+            <div class="codex-desc">${u.description}</div>
+            <div style="font-size:10px;color:#fbbf24;margin-top:4px;font-weight:700">${ab}</div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  showHotseatHandoff(tribeId: TribeId, turn: number, onReady: () => void): void {
+    const t = TRIBES[tribeId];
+    document.getElementById('hotseat-crest')!.textContent = '🛡️';
+    document.getElementById('hotseat-title')!.innerHTML = `<span style="color:${t.colors.secondary}">${t.name}</span> — Turn ${turn}`;
+    document.getElementById('hotseat-sub')!.textContent = `Pass the device to ${t.name} (${t.title}). Fog of War is shielded until you click Begin Turn.`;
+    document.getElementById('btn-hotseat-ready')!.textContent = `⚔️ BEGIN ${t.name.toUpperCase()}'S TURN`;
+    this.hotseatReadyCb = onReady;
+    this.hotseatModal.classList.remove('hidden');
+  }
+
   isModalOpen(): boolean {
     return (
       !this.startScreen.classList.contains('hidden') ||
       !this.techModal.classList.contains('hidden') ||
       !this.upgradeModal.classList.contains('hidden') ||
+      !this.hotseatModal.classList.contains('hidden') ||
+      !this.codexModal.classList.contains('hidden') ||
       !this.gameoverModal.classList.contains('hidden')
     );
   }
@@ -1102,5 +1218,107 @@ export class HudController {
       .join('');
 
     this.gameoverModal.classList.remove('hidden');
+    this.initReplayPlayer();
+  }
+
+  private initReplayPlayer(): void {
+    if (!this.engine) return;
+    const hist = this.engine.replayHistory;
+    const box = document.getElementById('replay-box')!;
+    if (!hist || hist.length === 0) {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    const slider = document.getElementById('replay-slider') as HTMLInputElement;
+    slider.min = '0';
+    slider.max = String(Math.max(0, hist.length - 1));
+    this.replayFrameIdx = 0;
+    slider.value = '0';
+    this.drawReplayFrame(0);
+    if (hist.length > 1) this.startReplay();
+  }
+
+  private startReplay(): void {
+    if (!this.engine || this.engine.replayHistory.length <= 1) return;
+    this.stopReplay();
+    document.getElementById('btn-replay-toggle')!.textContent = '⏸ Pause';
+    this.replayTimerId = window.setInterval(() => {
+      if (!this.engine) return;
+      const len = this.engine.replayHistory.length;
+      this.replayFrameIdx = (this.replayFrameIdx + 1) % len;
+      (document.getElementById('replay-slider') as HTMLInputElement).value = String(this.replayFrameIdx);
+      this.drawReplayFrame(this.replayFrameIdx);
+    }, 650);
+  }
+
+  private stopReplay(): void {
+    if (this.replayTimerId !== null) {
+      window.clearInterval(this.replayTimerId);
+      this.replayTimerId = null;
+    }
+    const btn = document.getElementById('btn-replay-toggle');
+    if (btn) btn.textContent = '▶ Play';
+  }
+
+  private drawReplayFrame(idx: number): void {
+    if (!this.engine) return;
+    const snap = this.engine.replayHistory[idx];
+    if (!snap) return;
+    document.getElementById('replay-turn-label')!.textContent = `Turn ${snap.turn} / ${this.engine.turn}`;
+
+    const canvas = document.getElementById('replay-canvas') as HTMLCanvasElement;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = '#0c2747';
+    ctx.fillRect(0, 0, w, h);
+
+    const maxSpan = this.engine.radius * 1.9 * 1.05 + 1.5;
+    const scale = (w * 0.45) / Math.max(1, maxSpan);
+    const cx = w / 2;
+    const cy = h / 2;
+
+    for (const t of this.engine.tiles.values()) {
+      const wp = hexToWorld(t.q, t.r);
+      const sx = cx + wp.x * scale;
+      const sy = cy + wp.z * scale;
+      ctx.fillStyle =
+        t.terrain === 'ocean'
+          ? '#0f3057'
+          : t.terrain === 'water'
+            ? '#1d5b8c'
+            : t.terrain === 'mountain'
+              ? '#64748b'
+              : t.terrain === 'forest'
+                ? '#2f6f3e'
+                : '#5a9e50';
+      ctx.beginPath();
+      ctx.arc(sx, sy, Math.max(2.6, scale * 0.92), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    for (const c of snap.cities) {
+      const wp = hexToWorld(c.q, c.r);
+      const sx = cx + wp.x * scale;
+      const sy = cy + wp.z * scale;
+      ctx.fillStyle = c.ownerId ? TRIBES[c.ownerId].colors.primary : '#cbd5e1';
+      ctx.strokeStyle = c.isCapital ? '#fde047' : '#ffffff';
+      ctx.lineWidth = c.isCapital ? 2.2 : 1.2;
+      ctx.beginPath();
+      ctx.arc(sx, sy, Math.max(4.5, scale * 1.15), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    for (const u of snap.units) {
+      const wp = hexToWorld(u.q, u.r);
+      const sx = cx + wp.x * scale;
+      const sy = cy + wp.z * scale;
+      ctx.fillStyle = TRIBES[u.ownerId].colors.secondary;
+      ctx.fillRect(sx - 2.5, sy - 2.5, 5, 5);
+    }
   }
 }

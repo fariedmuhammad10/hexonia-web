@@ -17,7 +17,7 @@ describe('Blood WebAssembly kernel parity with TypeScript engine', () => {
     const mod = new WebAssembly.Module(readFileSync(wasmPath));
     expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
     expect(bloodKernel.ready).toBe(true);
-    expect(bloodKernel.versionHex).toBe('0x04010030');
+    expect(bloodKernel.versionHex).toBe('0x05000030');
     expect(bloodKernel.dist(-2, 3, 2, -1)).toBe(4);
     expect(bloodKernel.dir(0, 0, 1, 0)).toBe(0);
   });
@@ -110,5 +110,62 @@ describe('Blood WebAssembly kernel parity with TypeScript engine', () => {
     expect(res).not.toBeNull();
     expect(res!.parityOk).toBe(true);
     expect(res!.wasmChecksum).toBe(res!.jsChecksum);
+  });
+
+  it('computes enemy threat map and tactical AI move selection inside Blood WASM v5.0', () => {
+    const threat = bloodKernel.computeThreatMap(
+      2,
+      new Int32Array([0]),
+      new Int32Array([0]),
+      new Int32Array([12]),
+      new Int32Array([1]),
+      new Int32Array([2])
+    );
+    expect(threat).not.toBeNull();
+    expect(threat![12]).toBe(24);
+    expect(threat![17]).toBe(24);
+    expect(threat![22]).toBe(12);
+
+    const pick = bloodKernel.pickAiMove(
+      new Uint32Array([0, 1]),
+      new Int32Array([48, 0]),
+      new Int32Array([2, 0]),
+      new Int32Array([0, 1]),
+      new Int32Array([6, 14]),
+      new Int32Array([8, 0]),
+      18,
+      20,
+      1,
+      true
+    );
+    expect(pick).not.toBeNull();
+    expect(pick!.bestIdx).toBe(1);
+    expect(pick!.scores[1]).toBeGreaterThan(pick!.scores[0]);
+  });
+
+  it('supports Pass & Play Hotseat turns and records Turn-by-Turn War Replay snapshots', () => {
+    const engine = new GameEngine(
+      {
+        playerTribe: 'frelia',
+        mapSize: 'small',
+        mapType: 'continents',
+        tribeCount: 2,
+        humanCount: 2,
+        difficulty: 'normal',
+        mode: 'domination',
+      },
+      undefined,
+      false,
+      9001
+    );
+    expect(engine.isHotseatMatch()).toBe(true);
+    expect(engine.aliveHumanTribes.length).toBe(2);
+    expect(engine.humanTribe).toBe('frelia');
+    const second = engine.getNextHotseatHuman();
+    expect(second).not.toBeNull();
+    expect(second).not.toBe('frelia');
+    engine.switchToHumanTribe(second!, true);
+    expect(engine.humanTribe).toBe(second);
+    expect(engine.replayHistory.length).toBeGreaterThanOrEqual(1);
   });
 });

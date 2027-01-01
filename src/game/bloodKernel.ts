@@ -38,6 +38,43 @@ interface BloodWasmExports {
     outLen: number
   ) => number;
   hex_bench_tactical: (iters: number, seed: number) => number;
+  hex_threat_map?: (
+    radius: number,
+    enemyCount: number,
+    eqPtr: number,
+    eqLen: number,
+    erPtr: number,
+    erLen: number,
+    eatkPtr: number,
+    eatkLen: number,
+    erngPtr: number,
+    erngLen: number,
+    erchPtr: number,
+    erchLen: number,
+    outPtr: number,
+    outLen: number
+  ) => number;
+  hex_ai_pick_move?: (
+    candCount: number,
+    flagsPtr: number,
+    flagsLen: number,
+    threatPtr: number,
+    threatLen: number,
+    gdistPtr: number,
+    gdistLen: number,
+    killPtr: number,
+    killLen: number,
+    dmgPtr: number,
+    dmgLen: number,
+    ctrPtr: number,
+    ctrLen: number,
+    unitHp: number,
+    unitMaxHp: number,
+    unitRange: number,
+    isHard: number,
+    outPtr: number,
+    outLen: number
+  ) => number;
   hex_root: (flag: number) => number;
 }
 
@@ -61,11 +98,16 @@ export interface BloodBenchResult {
 }
 
 const SCRATCH_CAP = 512; // Fits up to radius 10 (21x21 = 441 cells)
+const AI_MAX_ENEMIES = 128;
+const AI_MAX_CANDS = 256;
 
 class BloodKernelRuntime {
   private exports: BloodWasmExports | null = null;
   private boardPtr = 0;
   private outPtr = 0;
+  private threatOutPtr = 0;
+  private enemyBufPtr = 0; // 5 * AI_MAX_ENEMIES * 4 bytes (q, r, atk, range, reach)
+  private candBufPtr = 0;  // 7 * AI_MAX_CANDS * 4 bytes (flags, threat, gdist, kill, dmg, ctr, outScores)
   private loadError: string | null = null;
   private listeners: Array<() => void> = [];
 
@@ -73,7 +115,7 @@ class BloodKernelRuntime {
   enabled = true;
   wasmBytes = 0;
   versionHex = '';
-  calls = { combat: 0, pathfinding: 0, total: 0 };
+  calls = { combat: 0, pathfinding: 0, ai: 0, total: 0 };
 
   isActive(): boolean {
     return this.ready && this.enabled && this.exports !== null;
@@ -126,11 +168,19 @@ class BloodKernelRuntime {
       const ver = ex.hex_version() >>> 0;
       const boardPtr = ex.blood_alloc(SCRATCH_CAP, 16) >>> 0;
       const outPtr = ex.blood_alloc(SCRATCH_CAP, 16) >>> 0;
-      if (!boardPtr || !outPtr) throw new Error('blood_alloc failed');
+      const threatOutPtr = ex.blood_alloc(SCRATCH_CAP * 4, 16) >>> 0;
+      const enemyBufPtr = ex.blood_alloc(5 * AI_MAX_ENEMIES * 4, 16) >>> 0;
+      const candBufPtr = ex.blood_alloc(7 * AI_MAX_CANDS * 4, 16) >>> 0;
+      if (!boardPtr || !outPtr || !threatOutPtr || !enemyBufPtr || !candBufPtr) {
+        throw new Error('blood_alloc failed');
+      }
 
       this.exports = ex;
       this.boardPtr = boardPtr;
       this.outPtr = outPtr;
+      this.threatOutPtr = threatOutPtr;
+      this.enemyBufPtr = enemyBufPtr;
+      this.candBufPtr = candBufPtr;
       this.wasmBytes = bytes.byteLength;
       this.versionHex = '0x' + ver.toString(16).padStart(8, '0');
       this.loadError = null;
@@ -228,6 +278,118 @@ class BloodKernelRuntime {
     this.calls.total++;
     const view = new Uint8Array(this.exports.memory.buffer, this.outPtr, len);
     return view.slice();
+  }
+
+  /** Computes per-hex enemy threat map inside Blood WASM (returns Int32Array of size side*side) */
+  computeThreatMap(
+    radius: number,
+    enemyQ: Int32Array,
+    enemyR: Int32Array,
+    enemyAtk: Int32Array,
+    enemyRange: Int32Array,
+    enemyReach: Int32Array
+  ): Int32Array | null {
+    if (!this.isActive() || !this.exports?.hex_threat_map) return null;
+    const side = radius * 2 + 1;
+    const total = side * side;
+    if (total > SCRATCH_CAP) return null;
+    const n = Math.min(enemyQ.length, AI_MAX_ENEMIES);
+    const stride = AI_MAX_ENEMIES * 4;
+    const pQ = this.enemyBufPtr;
+    const pR = pQ + stride;
+    const pAtk = pR + stride;
+    const pRng = pAtk + stride;
+    const pRch = pRng + stride;
+
+    const buf = this.exports.memory.buffer;
+    if (n > 0) {
+      new Int32Array(buf, pQ, n).set(enemyQ.subarray(0, n));
+      new Int32Array(buf, pR, n).set(enemyR.subarray(0, n));
+      new Int32Array(buf, pAtk, n).set(enemyAtk.subarray(0, n));
+      new Int32Array(buf, pRng, n).set(enemyRange.subarray(0, n));
+      new Int32Array(buf, pRch, n).set(enemyReach.subarray(0, n));
+    }
+
+    this.exports.hex_threat_map(
+      radius,
+      n,
+      pQ,
+      AI_MAX_ENEMIES,
+      pR,
+      AI_MAX_ENEMIES,
+      pAtk,
+      AI_MAX_ENEMIES,
+      pRng,
+      AI_MAX_ENEMIES,
+      pRch,
+      AI_MAX_ENEMIES,
+      this.threatOutPtr,
+      total
+    );
+    this.calls.ai++;
+    this.calls.total++;
+    return new Int32Array(this.exports.memory.buffer, this.threatOutPtr, total).slice();
+  }
+
+  /** Batch-evaluates AI move+combat candidates in Blood WASM and returns best index */
+  pickAiMove(
+    flags: Uint32Array,
+    threat: Int32Array,
+    goalDist: Int32Array,
+    bestKill: Int32Array,
+    bestDmg: Int32Array,
+    bestCtr: Int32Array,
+    unitHp: number,
+    unitMaxHp: number,
+    unitRange: number,
+    isHard: boolean
+  ): { bestIdx: number; scores: Int32Array } | null {
+    if (!this.isActive() || !this.exports?.hex_ai_pick_move) return null;
+    const n = Math.min(flags.length, AI_MAX_CANDS);
+    if (n <= 0) return null;
+
+    const stride = AI_MAX_CANDS * 4;
+    const pFl = this.candBufPtr;
+    const pTh = pFl + stride;
+    const pGd = pTh + stride;
+    const pKl = pGd + stride;
+    const pDm = pKl + stride;
+    const pCt = pDm + stride;
+    const pOut = pCt + stride;
+
+    const buf = this.exports.memory.buffer;
+    new Uint32Array(buf, pFl, n).set(flags.subarray(0, n));
+    new Int32Array(buf, pTh, n).set(threat.subarray(0, n));
+    new Int32Array(buf, pGd, n).set(goalDist.subarray(0, n));
+    new Int32Array(buf, pKl, n).set(bestKill.subarray(0, n));
+    new Int32Array(buf, pDm, n).set(bestDmg.subarray(0, n));
+    new Int32Array(buf, pCt, n).set(bestCtr.subarray(0, n));
+
+    const bestIdx = this.exports.hex_ai_pick_move(
+      n,
+      pFl,
+      AI_MAX_CANDS,
+      pTh,
+      AI_MAX_CANDS,
+      pGd,
+      AI_MAX_CANDS,
+      pKl,
+      AI_MAX_CANDS,
+      pDm,
+      AI_MAX_CANDS,
+      pCt,
+      AI_MAX_CANDS,
+      unitHp,
+      unitMaxHp,
+      unitRange,
+      isHard ? 1 : 0,
+      pOut,
+      AI_MAX_CANDS
+    );
+    this.calls.ai++;
+    this.calls.total++;
+    const scores = new Int32Array(this.exports.memory.buffer, pOut, n).slice();
+    return { bestIdx, scores };
   }
 
   /** Bit-exact JavaScript twin of `hex_bench_tactical` for a fair head-to-head browser benchmark */
