@@ -20,8 +20,24 @@ import {
 
 export const SAVE_STORAGE_KEY = 'hexonia_reborn_autosave_v2';
 
+interface MoveUndoSnapshot {
+  unitId: string;
+  prevQ: number;
+  prevR: number;
+  prevTileKey: string;
+  prevHp: number;
+  prevMaxHp: number;
+  prevIsNaval: boolean;
+  prevHasMoved: boolean;
+  prevHasAttacked: boolean;
+  prevCanRetreat: boolean;
+  prevCapturingCityId: string | null;
+  prevTurnLogLen: number;
+}
+
 export class GameEngine {
   config: GameConfig;
+  activeTribes: TribeId[];
   turn = 1;
   maxTurns: number;
   radius = 8;
@@ -34,16 +50,33 @@ export class GameEngine {
   gameOver = false;
   events: GameEvent[] = [];
   turnLog: string[] = [];
+  revealAllForPreview = false;
+
   private autoSave = true;
   private batchDepth = 0;
   private dirtyDuringBatch = false;
   private listeners: Array<() => void> = [];
+  private lastUndo: MoveUndoSnapshot | null = null;
+  private seed?: number;
 
-  constructor(config: GameConfig, savedState?: SerializedGameState, autoSave = true) {
+  constructor(config: GameConfig, savedState?: SerializedGameState, autoSave = true, seed?: number) {
     this.autoSave = autoSave;
-    this.config = savedState ? savedState.config : config;
+    this.seed = seed;
+    this.config = savedState
+      ? {
+          ...savedState.config,
+          mapType: savedState.config.mapType ?? 'continents',
+          tribeCount: savedState.config.tribeCount ?? 4,
+        }
+      : {
+          ...config,
+          mapType: config.mapType ?? 'continents',
+          tribeCount: config.tribeCount ?? 4,
+        };
     this.maxTurns = this.config.mode === 'score' ? 30 : 999;
+    this.activeTribes = this.resolveActiveTribes(savedState?.activeTribes);
     this.players = {} as Record<TribeId, PlayerState>;
+
     if (savedState) {
       this.hydrate(savedState);
     } else {
@@ -51,12 +84,24 @@ export class GameEngine {
     }
   }
 
+  private resolveActiveTribes(savedTribes?: TribeId[]): TribeId[] {
+    if (savedTribes && savedTribes.length >= 2) return [...savedTribes];
+    const count = this.config.tribeCount ?? 4;
+    const picked: TribeId[] = [this.config.playerTribe];
+    for (const t of TRIBE_LIST) {
+      if (picked.length >= count) break;
+      if (!picked.includes(t)) picked.push(t);
+    }
+    return picked;
+  }
+
   static loadSavedSummary(): { tribe: TribeId; turn: number; savedAt: number; mode: string } | null {
+    if (typeof localStorage === 'undefined') return null;
     try {
       const raw = localStorage.getItem(SAVE_STORAGE_KEY);
       if (!raw) return null;
       const data = JSON.parse(raw) as SerializedGameState;
-      if (data.version !== 2 || data.gameOver) return null;
+      if ((data.version !== 2 && data.version !== 3) || data.gameOver) return null;
       return {
         tribe: data.config.playerTribe,
         turn: data.turn,
@@ -69,44 +114,54 @@ export class GameEngine {
   }
 
   static loadFromStorage(): GameEngine | null {
+    if (typeof localStorage === 'undefined') return null;
     try {
       const raw = localStorage.getItem(SAVE_STORAGE_KEY);
       if (!raw) return null;
       const data = JSON.parse(raw) as SerializedGameState;
-      if (data.version !== 2) return null;
+      if (data.version !== 2 && data.version !== 3) return null;
       return new GameEngine(data.config, data);
     } catch {
       return null;
     }
   }
 
+  serialize(): SerializedGameState {
+    return {
+      version: 3,
+      savedAt: Date.now(),
+      config: this.config,
+      activeTribes: [...this.activeTribes],
+      turn: this.turn,
+      maxTurns: this.maxTurns,
+      radius: this.radius,
+      nextUnitId: this.nextUnitId,
+      winner: this.winner,
+      gameOver: this.gameOver,
+      turnLog: [...this.turnLog],
+      tiles: Array.from(this.tiles.values()),
+      cities: Array.from(this.cities.values()).map((c) => ({
+        ...c,
+        pendingUpgrades: [...c.pendingUpgrades],
+        tradeGrantedTribes: c.tradeGrantedTribes ? [...c.tradeGrantedTribes] : [],
+      })),
+      units: Array.from(this.units.values()).map((u) => ({ ...u })),
+      players: TRIBE_LIST.map((tid) => ({
+        tribeId: tid,
+        isHuman: this.players[tid].isHuman,
+        alive: this.players[tid].alive,
+        gold: this.players[tid].gold,
+        score: this.players[tid].score,
+        techs: Array.from(this.players[tid].techs),
+        explored: Array.from(this.players[tid].explored),
+      })),
+    };
+  }
+
   saveToStorage(): void {
-    if (!this.autoSave) return;
+    if (!this.autoSave || typeof localStorage === 'undefined') return;
     try {
-      const payload: SerializedGameState = {
-        version: 2,
-        savedAt: Date.now(),
-        config: this.config,
-        turn: this.turn,
-        maxTurns: this.maxTurns,
-        radius: this.radius,
-        nextUnitId: this.nextUnitId,
-        winner: this.winner,
-        gameOver: this.gameOver,
-        tiles: Array.from(this.tiles.values()),
-        cities: Array.from(this.cities.values()),
-        units: Array.from(this.units.values()),
-        players: TRIBE_LIST.map((tid) => ({
-          tribeId: tid,
-          isHuman: this.players[tid].isHuman,
-          alive: this.players[tid].alive,
-          gold: this.players[tid].gold,
-          score: this.players[tid].score,
-          techs: Array.from(this.players[tid].techs),
-          explored: Array.from(this.players[tid].explored),
-        })),
-      };
-      localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(payload));
+      localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(this.serialize()));
     } catch {
       // ignore storage quota errors
     }
@@ -119,22 +174,48 @@ export class GameEngine {
     this.nextUnitId = s.nextUnitId;
     this.winner = s.winner;
     this.gameOver = s.gameOver;
+    this.turnLog = s.turnLog ? [...s.turnLog] : [];
+    this.lastUndo = null;
     this.tiles.clear();
     for (const t of s.tiles) this.tiles.set(t.key, { ...t });
     this.cities.clear();
-    for (const c of s.cities) this.cities.set(c.id, { ...c, pendingUpgrades: [...c.pendingUpgrades] });
+    for (const c of s.cities) {
+      this.cities.set(c.id, {
+        ...c,
+        isOriginalCapital: c.isOriginalCapital ?? c.isCapital,
+        tradeGrantedTribes: c.tradeGrantedTribes
+          ? [...c.tradeGrantedTribes]
+          : c.connectedToCapital && c.ownerId
+            ? [c.ownerId]
+            : [],
+        pendingUpgrades: [...c.pendingUpgrades],
+      });
+    }
     this.units.clear();
     for (const u of s.units) this.units.set(u.id, { ...u });
-    for (const p of s.players) {
-      this.players[p.tribeId] = {
-        tribeId: p.tribeId,
-        isHuman: p.isHuman,
-        alive: p.alive,
-        gold: p.gold,
-        score: p.score,
-        techs: new Set(p.techs),
-        explored: new Set(p.explored),
-      };
+    for (const tid of TRIBE_LIST) {
+      const p = s.players.find((pl) => pl.tribeId === tid);
+      if (p) {
+        this.players[tid] = {
+          tribeId: p.tribeId,
+          isHuman: p.isHuman,
+          alive: p.alive,
+          gold: p.gold,
+          score: p.score,
+          techs: new Set(p.techs),
+          explored: new Set(p.explored),
+        };
+      } else {
+        this.players[tid] = {
+          tribeId: tid,
+          isHuman: false,
+          alive: false,
+          gold: 0,
+          score: 0,
+          techs: new Set(),
+          explored: new Set(),
+        };
+      }
     }
   }
 
@@ -154,11 +235,11 @@ export class GameEngine {
     for (const fn of this.listeners) fn();
   }
 
-  private beginBatch(): void {
+  beginBatch(): void {
     this.batchDepth++;
   }
 
-  private endBatch(): void {
+  endBatch(): void {
     if (this.batchDepth > 0) this.batchDepth--;
     if (this.batchDepth === 0 && this.dirtyDuringBatch) {
       this.dirtyDuringBatch = false;
@@ -176,16 +257,88 @@ export class GameEngine {
     this.events.push(e);
     if (e.message) {
       this.turnLog.unshift(`T${this.turn}: ${e.message}`);
-      if (this.turnLog.length > 25) this.turnLog.pop();
+      if (this.turnLog.length > 35) this.turnLog.pop();
     }
+  }
+
+  private clearUndo(): void {
+    this.lastUndo = null;
+  }
+
+  canUndoMove(): boolean {
+    if (!this.lastUndo || this.gameOver) return false;
+    return this.units.has(this.lastUndo.unitId);
+  }
+
+  undoLastMove(): boolean {
+    if (!this.lastUndo || this.gameOver) return false;
+    const snap = this.lastUndo;
+    const unit = this.units.get(snap.unitId);
+    if (!unit) {
+      this.lastUndo = null;
+      return false;
+    }
+    // Ensure destination isn't occupied (shouldn't be since undo clears on other actions)
+    const occ = this.getUnitAt(snap.prevTileKey);
+    if (occ && occ.id !== unit.id) {
+      this.lastUndo = null;
+      return false;
+    }
+
+    const fromKey = unit.tileKey;
+    const currCity = this.getCityAt(fromKey);
+    if (currCity && currCity.capturingBy === unit.ownerId) {
+      currCity.capturingBy = null;
+    }
+
+    unit.q = snap.prevQ;
+    unit.r = snap.prevR;
+    unit.tileKey = snap.prevTileKey;
+    unit.hp = snap.prevHp;
+    unit.maxHp = snap.prevMaxHp;
+    unit.isNaval = snap.prevIsNaval;
+    unit.hasMoved = snap.prevHasMoved;
+    unit.hasAttacked = snap.prevHasAttacked;
+    unit.canRetreat = snap.prevCanRetreat;
+
+    if (snap.prevCapturingCityId) {
+      const prevCity = this.cities.get(snap.prevCapturingCityId);
+      if (prevCity && prevCity.ownerId !== unit.ownerId) {
+        prevCity.capturingBy = unit.ownerId;
+      }
+    }
+
+    while (this.turnLog.length > snap.prevTurnLogLen) {
+      this.turnLog.shift();
+    }
+
+    this.lastUndo = null;
+    this.pushEvent({
+      type: 'undo',
+      unitId: unit.id,
+      fromKey,
+      toKey: unit.tileKey,
+      tribeId: unit.ownerId,
+      message: 'Undid last move',
+    });
+    this.recomputeScores();
+    this.emitChange();
+    return true;
   }
 
   private initGame(): void {
     this.nextUnitId = 1;
-    const generated = generateMap(this.config.mapSize);
+    this.lastUndo = null;
+    const generated = generateMap(
+      this.config.mapSize,
+      this.seed,
+      this.config.mapType ?? 'continents',
+      this.activeTribes
+    );
     this.radius = generated.radius;
     this.tiles = generated.tiles;
     this.cities = generated.cities;
+    this.activeTribes = generated.activeTribes;
     this.units.clear();
     this.turn = 1;
     this.winner = null;
@@ -194,22 +347,25 @@ export class GameEngine {
     this.turnLog = [];
 
     for (const tribeId of TRIBE_LIST) {
+      const isActive = this.activeTribes.includes(tribeId);
       const def = TRIBES[tribeId];
       const isHuman = tribeId === this.config.playerTribe;
       const diffBonus = !isHuman && this.config.difficulty === 'hard' ? 4 : 0;
-      const startGold = 5 + (def.startingExtraGold ?? 0) + diffBonus;
+      const startGold = isActive ? 5 + (def.startingExtraGold ?? 0) + diffBonus : 0;
 
       this.players[tribeId] = {
         tribeId,
         isHuman,
-        alive: true,
+        alive: isActive,
         gold: startGold,
         score: 0,
-        techs: new Set<TechId>([def.startingTech]),
+        techs: isActive ? new Set<TechId>([def.startingTech]) : new Set<TechId>(),
         explored: new Set<string>(),
       };
 
-      const capKey = generated.capitalKeys[tribeId];
+      if (!isActive) continue;
+
+      const capKey = generated.capitalKeys[tribeId]!;
       const capCity = this.getCityAt(capKey)!;
       this.tiles.get(capKey)!.hasRoad = true;
 
@@ -230,7 +386,9 @@ export class GameEngine {
     }
 
     for (const unit of this.units.values()) {
-      this.revealAround(unit.ownerId, unit.q, unit.r, this.getEffectiveStats(unit).sight + 1);
+      const tile = this.tiles.get(unit.tileKey);
+      const mountainSight = tile?.terrain === 'mountain' ? 1 : 0;
+      this.revealAround(unit.ownerId, unit.q, unit.r, this.getEffectiveStats(unit).sight + 1 + mountainSight);
     }
 
     this.recomputeScores();
@@ -271,10 +429,13 @@ export class GameEngine {
     return Array.from(this.units.values()).filter((u) => u.ownerId === tribeId);
   }
 
+  /** Fixed: only counts units belonging to the city's CURRENT owner (excludes Guardians) */
   getCityPopCount(cityId: string): number {
+    const city = this.cities.get(cityId);
+    if (!city || !city.ownerId) return 0;
     let count = 0;
     for (const u of this.units.values()) {
-      if (u.homeCityId === cityId && !UNITS[u.type].isGuardian) count++;
+      if (u.homeCityId === cityId && u.ownerId === city.ownerId && !UNITS[u.type].isGuardian) count++;
     }
     return count;
   }
@@ -317,10 +478,19 @@ export class GameEngine {
 
   researchTech(tribeId: TribeId, techId: TechId): boolean {
     if (!this.canResearch(tribeId, techId)) return false;
+    if (tribeId === this.humanTribe) this.clearUndo();
     const p = this.players[tribeId];
     const cost = this.getTechCost(tribeId, techId);
     p.gold -= cost;
     p.techs.add(techId);
+    // Earth mastery increases ranged sight — update explored tiles!
+    if (techId === 'earth_mastery') {
+      for (const u of this.getPlayerUnits(tribeId)) {
+        const t = this.tiles.get(u.tileKey);
+        const mBonus = t?.terrain === 'mountain' ? 1 : 0;
+        this.revealAround(tribeId, u.q, u.r, this.getEffectiveStats(u).sight + 1 + mBonus);
+      }
+    }
     this.updateTradeRoutes(tribeId);
     this.recomputeScores();
     this.pushEvent({
@@ -340,6 +510,70 @@ export class GameEngine {
     }
   }
 
+  /** 2-Layer Fog of War: computes tiles currently within active sight of tribe's cities & units */
+  getVisibleTiles(tribeId: TribeId): Set<string> {
+    if (this.revealAllForPreview) {
+      return new Set(this.tiles.keys());
+    }
+    const visible = new Set<string>();
+    const addRange = (q: number, r: number, rad: number) => {
+      for (const c of hexInRange({ q, r }, rad)) {
+        const k = hexKey(c.q, c.r);
+        if (this.tiles.has(k)) visible.add(k);
+      }
+    };
+
+    for (const city of this.cities.values()) {
+      if (city.ownerId !== tribeId) continue;
+      addRange(city.q, city.r, Math.max(2, city.borderRadius + 1 + city.sightBonus));
+    }
+
+    for (const unit of this.units.values()) {
+      if (unit.ownerId !== tribeId) continue;
+      const tile = this.tiles.get(unit.tileKey);
+      const mountainSight = tile?.terrain === 'mountain' ? 1 : 0;
+      addRange(unit.q, unit.r, this.getEffectiveStats(unit).sight + 1 + mountainSight);
+    }
+
+    return visible;
+  }
+
+  /** Checks active vision + Assassin Stealth in forests/mountains */
+  isUnitVisibleTo(unit: Unit, viewerTribe: TribeId, precomputedVisible?: Set<string>): boolean {
+    if (unit.ownerId === viewerTribe || this.revealAllForPreview) return true;
+    const visible = precomputedVisible ?? this.getVisibleTiles(viewerTribe);
+    if (!visible.has(unit.tileKey)) return false;
+
+    // Stealth units in forest or mountain are concealed unless viewer has adjacent unit or city
+    if (UNITS[unit.type].abilities.includes('stealth')) {
+      const tile = this.tiles.get(unit.tileKey);
+      if (tile && (tile.terrain === 'forest' || tile.terrain === 'mountain')) {
+        for (const u of this.units.values()) {
+          if (u.ownerId === viewerTribe && hexDist(u, unit) <= 1) return true;
+        }
+        for (const c of this.cities.values()) {
+          if (c.ownerId === viewerTribe && hexDist(c, unit) <= 1) return true;
+        }
+        return false;
+      }
+    }
+    return true;
+  }
+
+  computeUnitMaxHp(type: UnitTypeId, isNaval: boolean, veteran: boolean): number {
+    const def = UNITS[type];
+    const base = isNaval && def.waterStats ? def.waterStats.hp : def.stats.hp;
+    return base + (veteran ? 5 : 0);
+  }
+
+  private setUnitNavalState(unit: Unit, nowNaval: boolean): void {
+    if (unit.isNaval === nowNaval) return;
+    const damageTaken = Math.max(0, unit.maxHp - unit.hp);
+    unit.isNaval = nowNaval;
+    unit.maxHp = this.computeUnitMaxHp(unit.type, nowNaval, unit.veteran);
+    unit.hp = Math.max(1, Math.min(unit.maxHp, unit.maxHp - damageTaken));
+  }
+
   spawnUnit(
     type: UnitTypeId,
     ownerId: TribeId,
@@ -350,6 +584,7 @@ export class GameEngine {
     const tile = this.tiles.get(tileKey)!;
     const def = UNITS[type];
     const isNaval = (tile.terrain === 'water' || tile.terrain === 'ocean') && !def.abilities.includes('flight');
+    const maxHp = this.computeUnitMaxHp(type, isNaval, false);
     const unit: Unit = {
       id: `u_${this.nextUnitId++}`,
       type,
@@ -358,8 +593,8 @@ export class GameEngine {
       q: tile.q,
       r: tile.r,
       tileKey,
-      hp: def.stats.hp,
-      maxHp: def.stats.hp,
+      hp: maxHp,
+      maxHp,
       kills: 0,
       veteran: false,
       hasMoved: justTrained,
@@ -369,16 +604,18 @@ export class GameEngine {
       justTrained,
     };
     this.units.set(unit.id, unit);
-    this.revealAround(ownerId, unit.q, unit.r, this.getEffectiveStats(unit).sight + 1);
+    const mountainSight = tile.terrain === 'mountain' ? 1 : 0;
+    this.revealAround(ownerId, unit.q, unit.r, this.getEffectiveStats(unit).sight + 1 + mountainSight);
     return unit;
   }
 
-  getEffectiveStats(unit: Unit): UnitStats {
+  getEffectiveStats(unit: Unit, navalOverride?: boolean): UnitStats {
     const def = UNITS[unit.type];
-    const base = unit.isNaval && def.waterStats ? { ...def.waterStats } : { ...def.stats };
+    const naval = navalOverride ?? unit.isNaval;
+    const base = naval && def.waterStats ? { ...def.waterStats } : { ...def.stats };
     const p = this.players[unit.ownerId];
 
-    if (unit.isNaval) {
+    if (naval) {
       base.move += TRIBES[unit.ownerId].boatMoveBonus ?? 0;
       if (p.techs.has('water_mastery')) base.move += 1;
     }
@@ -429,6 +666,7 @@ export class GameEngine {
 
     const allies = this.getHealableAllies(unit);
     if (allies.length === 0 && unit.hp >= unit.maxHp) return false;
+    if (unit.ownerId === this.humanTribe) this.clearUndo();
 
     for (const ally of allies) {
       const amt = Math.min(8, ally.maxHp - ally.hp);
@@ -471,24 +709,28 @@ export class GameEngine {
     if (unit.hasMoved && !unit.canRetreat) return [];
 
     const def = UNITS[unit.type];
-    const stats = this.getEffectiveStats(unit);
     const p = this.players[unit.ownerId];
     const canFly = def.abilities.includes('flight');
     const isStealth = def.abilities.includes('stealth');
     const canWater = canFly || p.techs.has('water_bomber');
     const canOcean = canFly || p.techs.has('ocean_admiral');
-    const maxMove = unit.canRetreat ? 1 : stats.move;
+    const hasWaterMastery = p.techs.has('water_mastery');
+    const landMove = this.getEffectiveStats(unit, false).move;
+    const navalMove = this.getEffectiveStats(unit, true).move;
+    const startRemaining = unit.canRetreat ? 1 : unit.isNaval ? navalMove : landMove;
 
-    const visited = new Map<string, number>();
-    visited.set(unit.tileKey, 0);
-    const queue: Array<{ key: string; cost: number; naval: boolean }> = [
-      { key: unit.tileKey, cost: 0, naval: unit.isNaval },
+    // Best remaining movement points seen per tile
+    const bestRem = new Map<string, number>();
+    bestRem.set(unit.tileKey, startRemaining);
+    const queue: Array<{ key: string; remaining: number; naval: boolean }> = [
+      { key: unit.tileKey, remaining: startRemaining, naval: unit.isNaval },
     ];
-    const result: string[] = [];
+    const resultSet = new Set<string>();
 
     while (queue.length > 0) {
-      queue.sort((a, b) => a.cost - b.cost);
+      queue.sort((a, b) => b.remaining - a.remaining);
       const curr = queue.shift()!;
+      if (curr.remaining <= 0.001) continue;
       const currTile = this.tiles.get(curr.key)!;
 
       for (const nc of hexNeighbors(currTile)) {
@@ -503,17 +745,38 @@ export class GameEngine {
         if (occ) continue;
 
         const targetNaval = (nt.terrain === 'water' || nt.terrain === 'ocean') && !canFly;
-        const embarkingOrDisembarking = !canFly && curr.naval !== targetNaval;
+        const crossing = !canFly && curr.naval !== targetNaval;
 
-        // Road movement bonus! Moving road -> road costs 0.5 move!
         let stepCost = currTile.hasRoad && nt.hasRoad ? 0.5 : 1;
+        let nextRem = curr.remaining - stepCost;
+
         if (!canFly) {
-          if (nt.terrain === 'mountain') stepCost = maxMove;
-          else if (nt.terrain === 'forest' && !nt.hasRoad && maxMove > 1) stepCost = 2;
-          if (embarkingOrDisembarking && !p.techs.has('water_mastery')) {
-            stepCost = Math.max(stepCost, maxMove - curr.cost);
+          if (nt.terrain === 'mountain') {
+            nextRem = 0; // Entering mountain ends movement (allowed as long as curr.remaining > 0)
+          } else if (nt.terrain === 'forest' && !nt.hasRoad && landMove > 1 && !targetNaval) {
+            stepCost = 2;
+            nextRem = curr.remaining - stepCost;
+            // Allow entering adjacent forest if starting with 1 remaining move? Standard Hexonia: costs 2 (or ends move if < 2)
+            if (nextRem < 0 && curr.key === unit.tileKey) {
+              nextRem = 0;
+            }
+          }
+
+          if (crossing) {
+            if (!hasWaterMastery || unit.canRetreat) {
+              nextRem = 0; // Embarking/disembarking consumes remaining turn movement
+            } else if (!curr.naval && targetNaval) {
+              // Embarking with Water Mastery: transition to naval movement budget minus steps already used
+              const stepsUsed = Math.max(0, startRemaining - curr.remaining);
+              nextRem = Math.max(0, navalMove - stepsUsed - 1);
+            } else {
+              // Disembarking with Water Mastery: cap remaining inland movement to landMove - 1
+              nextRem = Math.min(curr.remaining - 1, Math.max(0, landMove - 1));
+            }
           }
         }
+
+        if (nextRem < -0.001) continue;
 
         // Zone of Control (Flight and Stealth/Assassin ignore ZoC!)
         const adjEnemy =
@@ -524,22 +787,19 @@ export class GameEngine {
             return au && au.ownerId !== unit.ownerId;
           });
 
-        const nextCost = curr.cost + stepCost;
-        if (nextCost > maxMove + 0.001) continue;
-
-        const finalCost = adjEnemy ? maxMove : nextCost;
-        const prevBest = visited.get(nk);
-        if (prevBest === undefined || finalCost < prevBest - 0.001) {
-          visited.set(nk, finalCost);
-          if (!result.includes(nk)) result.push(nk);
-          if (finalCost < maxMove - 0.001) {
-            queue.push({ key: nk, cost: finalCost, naval: targetNaval });
+        const finalRem = adjEnemy ? 0 : Math.max(0, nextRem);
+        const prevBest = bestRem.get(nk);
+        if (prevBest === undefined || finalRem > prevBest + 0.001) {
+          bestRem.set(nk, finalRem);
+          resultSet.add(nk);
+          if (finalRem > 0.001) {
+            queue.push({ key: nk, remaining: finalRem, naval: targetNaval });
           }
         }
       }
     }
 
-    return result;
+    return Array.from(resultSet);
   }
 
   getAttackableTiles(unit: Unit): string[] {
@@ -548,12 +808,12 @@ export class GameEngine {
     if (unit.hasMoved && !def.abilities.includes('rush')) return [];
 
     const stats = this.getEffectiveStats(unit);
-    const p = this.players[unit.ownerId];
+    const visible = this.getVisibleTiles(unit.ownerId);
     const results: string[] = [];
 
     for (const enemy of this.units.values()) {
       if (enemy.ownerId === unit.ownerId) continue;
-      if (!p.explored.has(enemy.tileKey)) continue;
+      if (!this.isUnitVisibleTo(enemy, unit.ownerId, visible)) continue;
       if (hexDist(unit, enemy) <= stats.range) {
         results.push(enemy.tileKey);
       }
@@ -589,11 +849,35 @@ export class GameEngine {
     const defForce = defStats.defense * defMult * defHpFactor;
     const attackerDamage = Math.max(2, Math.round(atkForce * 1.45 * (atkForce / (atkForce + defForce * 0.85))));
 
-    const remainingDefHp = defender.hp - attackerDamage;
+    const dist = hexDist(attacker, defender);
+    const primaryRemaining = defender.hp - attackerDamage;
+
+    let knockbackTo: string | null = null;
+    let knockbackCrush = false;
+    let knockbackCrushDamage = 0;
+
+    if (atkDef.abilities.includes('knockback') && primaryRemaining > 0 && dist === 1) {
+      const behind = getTileBehind(attacker, defender);
+      if (behind) {
+        const bk = hexKey(behind.q, behind.r);
+        const bt = this.tiles.get(bk);
+        const blocked = !bt || bt.terrain === 'ocean' || bt.terrain === 'water' || Boolean(this.getUnitAt(bk));
+        if (blocked) {
+          knockbackCrush = true;
+          knockbackCrushDamage = 6;
+        } else {
+          knockbackTo = bk;
+        }
+      } else {
+        knockbackCrush = true;
+        knockbackCrushDamage = 6;
+      }
+    }
+
+    const remainingDefHp = primaryRemaining - knockbackCrushDamage;
     const willKill = remainingDefHp <= 0;
 
     let defenderCounter = 0;
-    const dist = hexDist(attacker, defender);
     if (!willKill && dist <= defStats.range) {
       const counterHpFactor = 0.45 + 0.55 * (remainingDefHp / defender.maxHp);
       const ctrForce = defStats.counter * counterHpFactor;
@@ -607,8 +891,6 @@ export class GameEngine {
     const splashTargets: string[] = [];
     const pierceTargets: string[] = [];
     const hellfireTargets: string[] = [];
-    let knockbackTo: string | null = null;
-    let knockbackCrush = false;
 
     if (atkDef.abilities.includes('splash')) {
       for (const nc of hexNeighbors(defender)) {
@@ -635,19 +917,6 @@ export class GameEngine {
       }
     }
 
-    if (atkDef.abilities.includes('knockback') && !willKill && dist === 1) {
-      const behind = getTileBehind(attacker, defender);
-      if (behind) {
-        const bk = hexKey(behind.q, behind.r);
-        const bt = this.tiles.get(bk);
-        const blocked = !bt || bt.terrain === 'ocean' || bt.terrain === 'water' || Boolean(this.getUnitAt(bk));
-        if (blocked) knockbackCrush = true;
-        else knockbackTo = bk;
-      } else {
-        knockbackCrush = true;
-      }
-    }
-
     return {
       attackerDamage,
       defenderCounter,
@@ -659,6 +928,7 @@ export class GameEngine {
       hellfireTargets,
       knockbackTo,
       knockbackCrush,
+      knockbackCrushDamage,
     };
   }
 
@@ -668,20 +938,48 @@ export class GameEngine {
     if (!this.getReachableTiles(unit).includes(toKey)) return false;
 
     const fromKey = unit.tileKey;
-    const fromCity = this.getCityAt(fromKey);
-    if (fromCity && fromCity.capturingBy === unit.ownerId) {
-      fromCity.capturingBy = null;
-    }
-
     const toTile = this.tiles.get(toKey)!;
     const def = UNITS[unit.type];
     const wasNaval = unit.isNaval;
     const nowNaval = (toTile.terrain === 'water' || toTile.terrain === 'ocean') && !def.abilities.includes('flight');
 
+    // Track whether human move reveals new information (for fair Undo)
+    const isHuman = unit.ownerId === this.humanTribe;
+    const prevExploredSize = isHuman ? this.humanPlayer.explored.size : 0;
+    const prevVisibleEnemies = isHuman
+      ? new Set(
+          Array.from(this.units.values())
+            .filter((u) => u.ownerId !== this.humanTribe && this.isUnitVisibleTo(u, this.humanTribe))
+            .map((u) => u.id)
+        )
+      : null;
+
+    const fromCity = this.getCityAt(fromKey);
+    const undoCandidate: MoveUndoSnapshot | null = isHuman
+      ? {
+          unitId: unit.id,
+          prevQ: unit.q,
+          prevR: unit.r,
+          prevTileKey: unit.tileKey,
+          prevHp: unit.hp,
+          prevMaxHp: unit.maxHp,
+          prevIsNaval: unit.isNaval,
+          prevHasMoved: unit.hasMoved,
+          prevHasAttacked: unit.hasAttacked,
+          prevCanRetreat: unit.canRetreat,
+          prevCapturingCityId: fromCity && fromCity.capturingBy === unit.ownerId ? fromCity.id : null,
+          prevTurnLogLen: this.turnLog.length,
+        }
+      : null;
+
+    if (fromCity && fromCity.capturingBy === unit.ownerId) {
+      fromCity.capturingBy = null;
+    }
+
     unit.q = toTile.q;
     unit.r = toTile.r;
     unit.tileKey = toKey;
-    unit.isNaval = nowNaval;
+    this.setUnitNavalState(unit, nowNaval);
 
     if (unit.canRetreat) {
       unit.canRetreat = false;
@@ -694,10 +992,15 @@ export class GameEngine {
       }
     }
 
-    this.revealAround(unit.ownerId, unit.q, unit.r, this.getEffectiveStats(unit).sight + 1);
+    const mountainSight = toTile.terrain === 'mountain' ? 1 : 0;
+    this.revealAround(unit.ownerId, unit.q, unit.r, this.getEffectiveStats(unit).sight + 1 + mountainSight);
     this.pushEvent({ type: 'move', unitId: unit.id, fromKey, toKey, tribeId: unit.ownerId });
 
-    if (toTile.hasRuins) this.claimRuins(unit, toTile);
+    let triggeredIrreversible = false;
+    if (toTile.hasRuins) {
+      this.claimRuins(unit, toTile);
+      triggeredIrreversible = true;
+    }
 
     const city = this.getCityAt(toKey);
     if (city && city.ownerId !== unit.ownerId) {
@@ -708,6 +1011,21 @@ export class GameEngine {
         tribeId: unit.ownerId,
         message: `${TRIBES[unit.ownerId].name} is sieging ${city.name}! Hold until next turn to capture.`,
       });
+    }
+
+    if (isHuman) {
+      const revealedNewTiles = this.humanPlayer.explored.size > prevExploredSize;
+      let revealedNewEnemy = false;
+      if (prevVisibleEnemies) {
+        const nowVis = this.getVisibleTiles(this.humanTribe);
+        for (const u of this.units.values()) {
+          if (u.ownerId !== this.humanTribe && !prevVisibleEnemies.has(u.id) && this.isUnitVisibleTo(u, this.humanTribe, nowVis)) {
+            revealedNewEnemy = true;
+            break;
+          }
+        }
+      }
+      this.lastUndo = !triggeredIrreversible && !revealedNewTiles && !revealedNewEnemy ? undoCandidate : null;
     }
 
     this.recomputeScores();
@@ -735,6 +1053,7 @@ export class GameEngine {
       if (avail.length > 0) {
         const granted = avail[Math.floor(Math.random() * avail.length)];
         p.techs.add(granted);
+        this.updateTradeRoutes(unit.ownerId);
         this.pushEvent({
           type: 'ruins',
           tileKey: tile.key,
@@ -772,11 +1091,11 @@ export class GameEngine {
 
     const preview = this.previewCombat(attacker, targetKey);
     if (!preview) return false;
+    if (attacker.ownerId === this.humanTribe) this.clearUndo();
 
     const atkDef = UNITS[attacker.type];
     const dist = hexDist(attacker, defender);
 
-    // Emit projectile visual for ranged strikes
     if (dist > 1) {
       this.pushEvent({
         type: 'projectile',
@@ -788,7 +1107,6 @@ export class GameEngine {
       });
     }
 
-    // Apply primary damage
     defender.hp -= preview.attackerDamage;
     this.pushEvent({
       type: 'attack',
@@ -800,7 +1118,6 @@ export class GameEngine {
       tribeId: attacker.ownerId,
     });
 
-    // Special VFX events
     if (atkDef.abilities.includes('hellfire')) {
       this.pushEvent({ type: 'hellfire', fromKey: attacker.tileKey, toKey: targetKey, tribeId: attacker.ownerId });
     }
@@ -835,11 +1152,24 @@ export class GameEngine {
       this.killUnit(defender, attacker);
     } else {
       if (atkDef.abilities.includes('knockback') && dist === 1) {
-        if (preview.knockbackTo) {
+        if (preview.knockbackTo && !this.getUnitAt(preview.knockbackTo)) {
+          const oldCity = this.getCityAt(defender.tileKey);
+          if (oldCity && oldCity.capturingBy === defender.ownerId) {
+            oldCity.capturingBy = null;
+          }
           const kt = this.tiles.get(preview.knockbackTo)!;
           defender.q = kt.q;
           defender.r = kt.r;
           defender.tileKey = kt.key;
+          const defCanFly = UNITS[defender.type].abilities.includes('flight');
+          const defNowNaval = (kt.terrain === 'water' || kt.terrain === 'ocean') && !defCanFly;
+          this.setUnitNavalState(defender, defNowNaval);
+          this.revealAround(
+            defender.ownerId,
+            defender.q,
+            defender.r,
+            this.getEffectiveStats(defender).sight + 1 + (kt.terrain === 'mountain' ? 1 : 0)
+          );
           this.pushEvent({
             type: 'move',
             unitId: defender.id,
@@ -847,13 +1177,18 @@ export class GameEngine {
             toKey: kt.key,
             tribeId: defender.ownerId,
           });
-        } else if (preview.knockbackCrush) {
-          defender.hp -= 6;
+          if (kt.hasRuins) this.claimRuins(defender, kt);
+          const pushedCity = this.getCityAt(kt.key);
+          if (pushedCity && pushedCity.ownerId !== defender.ownerId) {
+            pushedCity.capturingBy = defender.ownerId;
+          }
+        } else if (preview.knockbackCrush && preview.knockbackCrushDamage > 0) {
+          defender.hp -= preview.knockbackCrushDamage;
           this.pushEvent({
             type: 'attack',
             fromKey: attacker.tileKey,
             toKey: targetKey,
-            damage: 6,
+            damage: preview.knockbackCrushDamage,
             tribeId: attacker.ownerId,
           });
           if (defender.hp <= 0) {
@@ -896,8 +1231,10 @@ export class GameEngine {
           attacker.q = tt.q;
           attacker.r = tt.r;
           attacker.tileKey = targetKey;
-          attacker.isNaval = (tt.terrain === 'water' || tt.terrain === 'ocean') && !canFly;
-          this.revealAround(attacker.ownerId, attacker.q, attacker.r, this.getEffectiveStats(attacker).sight + 1);
+          const nowNaval = (tt.terrain === 'water' || tt.terrain === 'ocean') && !canFly;
+          this.setUnitNavalState(attacker, nowNaval);
+          const mBonus = tt.terrain === 'mountain' ? 1 : 0;
+          this.revealAround(attacker.ownerId, attacker.q, attacker.r, this.getEffectiveStats(attacker).sight + 1 + mBonus);
           this.pushEvent({
             type: 'move',
             unitId: attacker.id,
@@ -942,7 +1279,7 @@ export class GameEngine {
       killer.kills += 1;
       if (!killer.veteran && killer.kills >= 3) {
         killer.veteran = true;
-        killer.maxHp += 5;
+        killer.maxHp = this.computeUnitMaxHp(killer.type, killer.isNaval, true);
         killer.hp = killer.maxHp;
         this.pushEvent({
           type: 'veteran',
@@ -959,6 +1296,7 @@ export class GameEngine {
     const unit = this.units.get(unitId);
     if (!unit || unit.hasMoved || unit.hasAttacked || unit.justTrained) return false;
     if (unit.hp >= unit.maxHp) return false;
+    if (unit.ownerId === this.humanTribe) this.clearUndo();
 
     const tile = this.tiles.get(unit.tileKey);
     const inFriendly = tile?.ownerCityId
@@ -976,6 +1314,61 @@ export class GameEngine {
     unit.hasMoved = true;
     unit.hasAttacked = true;
     this.pushEvent({ type: 'heal', tileKey: unit.tileKey, unitId: unit.id, damage: healAmt, tribeId: unit.ownerId });
+    this.emitChange();
+    return true;
+  }
+
+  canDisbandUnit(tribeId: TribeId, unitId: string): { ok: boolean; refund: number; reason?: string } {
+    const unit = this.units.get(unitId);
+    if (!unit || unit.ownerId !== tribeId) return { ok: false, refund: 0, reason: 'Not your unit' };
+    const def = UNITS[unit.type];
+    if (def.isGuardian) return { ok: false, refund: 0, reason: 'Cannot disband Guardian' };
+    const refund = Math.max(1, Math.floor(def.cost * 0.5));
+    return { ok: true, refund };
+  }
+
+  disbandUnit(tribeId: TribeId, unitId: string): boolean {
+    const check = this.canDisbandUnit(tribeId, unitId);
+    if (!check.ok) return false;
+    if (tribeId === this.humanTribe) this.clearUndo();
+    const unit = this.units.get(unitId)!;
+    const city = this.getCityAt(unit.tileKey);
+    if (city && city.capturingBy === unit.ownerId) city.capturingBy = null;
+    this.units.delete(unitId);
+    this.players[tribeId].gold += check.refund;
+    this.pushEvent({
+      type: 'disband',
+      tileKey: unit.tileKey,
+      unitId: unit.id,
+      tribeId,
+      message: `Disbanded ${UNITS[unit.type].name} (+${check.refund} Gold)`,
+    });
+    this.recomputeScores();
+    this.emitChange();
+    return true;
+  }
+
+  canDestroyBuilding(tribeId: TribeId, tileKey: string): { ok: boolean; reason?: string } {
+    const tile = this.tiles.get(tileKey);
+    if (!tile || !tile.building) return { ok: false, reason: 'No building' };
+    const ownerCity = tile.ownerCityId ? this.cities.get(tile.ownerCityId) : null;
+    if (!ownerCity || ownerCity.ownerId !== tribeId) return { ok: false, reason: 'Not your territory' };
+    return { ok: true };
+  }
+
+  destroyBuilding(tribeId: TribeId, tileKey: string): boolean {
+    if (!this.canDestroyBuilding(tribeId, tileKey).ok) return false;
+    if (tribeId === this.humanTribe) this.clearUndo();
+    const tile = this.tiles.get(tileKey)!;
+    const oldName = BUILDINGS[tile.building!].name;
+    tile.building = null;
+    this.pushEvent({
+      type: 'demolish',
+      tileKey,
+      tribeId,
+      message: `Cleared ${oldName}`,
+    });
+    this.recomputeScores();
     this.emitChange();
     return true;
   }
@@ -999,6 +1392,7 @@ export class GameEngine {
   buildRoad(tribeId: TribeId, tileKey: string): boolean {
     const check = this.canBuildRoad(tribeId, tileKey);
     if (!check.ok) return false;
+    if (tribeId === this.humanTribe) this.clearUndo();
     const tile = this.tiles.get(tileKey)!;
     this.players[tribeId].gold -= check.cost;
     tile.hasRoad = true;
@@ -1009,12 +1403,15 @@ export class GameEngine {
     return true;
   }
 
+  /** Fixed: shallow water requires water_bomber, deep ocean requires ocean_admiral, explored & unblocked, no recapture Dev farming */
   private updateTradeRoutes(tribeId: TribeId): void {
     const myCities = this.getPlayerCities(tribeId);
     const capital = myCities.find((c) => c.isCapital);
     if (!capital) return;
 
-    const canSail = this.players[tribeId].techs.has('water_bomber');
+    const p = this.players[tribeId];
+    const canWater = p.techs.has('water_bomber');
+    const canOcean = p.techs.has('ocean_admiral');
     const visited = new Set<string>([capital.tileKey]);
     const queue: string[] = [capital.tileKey];
 
@@ -1026,8 +1423,16 @@ export class GameEngine {
         if (visited.has(nk)) continue;
         const nt = this.tiles.get(nk);
         if (!nt) continue;
+
+        const occupier = this.getUnitAt(nk);
+        const blockedByEnemy = occupier !== undefined && occupier.ownerId !== tribeId;
+        if (blockedByEnemy) continue;
+
         const isMyCity = this.getCityAt(nk)?.ownerId === tribeId;
-        const traversable = nt.hasRoad || isMyCity || (canSail && (nt.terrain === 'water' || nt.terrain === 'ocean'));
+        const seaPassable =
+          p.explored.has(nk) &&
+          ((nt.terrain === 'water' && canWater) || (nt.terrain === 'ocean' && canOcean));
+        const traversable = nt.hasRoad || isMyCity || seaPassable;
         if (traversable) {
           visited.add(nk);
           queue.push(nk);
@@ -1040,16 +1445,21 @@ export class GameEngine {
         c.connectedToCapital = true;
         continue;
       }
-      if (!c.connectedToCapital && visited.has(c.tileKey)) {
-        c.connectedToCapital = true;
-        this.addCityDev(c, 1);
-        this.addCityDev(capital, 1);
-        this.pushEvent({
-          type: 'road',
-          tileKey: c.tileKey,
-          tribeId,
-          message: `Trade Route! ${c.name} connected to ${capital.name} (+1 Dev to both!)`,
-        });
+      const isNowConnected = visited.has(c.tileKey);
+      c.connectedToCapital = isNowConnected;
+      if (isNowConnected) {
+        if (!c.tradeGrantedTribes) c.tradeGrantedTribes = [];
+        if (!c.tradeGrantedTribes.includes(tribeId)) {
+          c.tradeGrantedTribes.push(tribeId);
+          this.addCityDev(c, 1);
+          this.addCityDev(capital, 1);
+          this.pushEvent({
+            type: 'road',
+            tileKey: c.tileKey,
+            tribeId,
+            message: `Trade Route! ${c.name} connected to ${capital.name} (+1 Dev to both!)`,
+          });
+        }
       }
     }
   }
@@ -1072,6 +1482,7 @@ export class GameEngine {
   harvestTile(tribeId: TribeId, tileKey: string): boolean {
     const check = this.canHarvest(tribeId, tileKey);
     if (!check.ok) return false;
+    if (tribeId === this.humanTribe) this.clearUndo();
     const tile = this.tiles.get(tileKey)!;
     const city = this.cities.get(tile.ownerCityId!)!;
     this.players[tribeId].gold -= check.cost;
@@ -1083,7 +1494,11 @@ export class GameEngine {
     return true;
   }
 
-  canBuild(tribeId: TribeId, tileKey: string, buildingType: BuildingType): { ok: boolean; reason?: string; cost: number; devGain: number } {
+  canBuild(
+    tribeId: TribeId,
+    tileKey: string,
+    buildingType: BuildingType
+  ): { ok: boolean; reason?: string; cost: number; devGain: number } {
     const bDef = BUILDINGS[buildingType];
     const tile = this.tiles.get(tileKey);
     const devGain = this.computeBuildingDevGain(tileKey, buildingType);
@@ -1119,6 +1534,7 @@ export class GameEngine {
   buildOnTile(tribeId: TribeId, tileKey: string, buildingType: BuildingType): boolean {
     const check = this.canBuild(tribeId, tileKey, buildingType);
     if (!check.ok) return false;
+    if (tribeId === this.humanTribe) this.clearUndo();
     const tile = this.tiles.get(tileKey)!;
     const city = this.cities.get(tile.ownerCityId!)!;
     this.players[tribeId].gold -= check.cost;
@@ -1136,12 +1552,17 @@ export class GameEngine {
     return true;
   }
 
-  buildCityWall(tribeId: TribeId, cityId: string): boolean {
+  canBuildCityWall(tribeId: TribeId, cityId: string): boolean {
     const city = this.cities.get(cityId);
     if (!city || city.ownerId !== tribeId || city.hasWall) return false;
     if (!this.players[tribeId].techs.has('city_wall')) return false;
-    if (this.players[tribeId].gold < 6) return false;
+    return this.players[tribeId].gold >= 6;
+  }
 
+  buildCityWall(tribeId: TribeId, cityId: string): boolean {
+    if (!this.canBuildCityWall(tribeId, cityId)) return false;
+    if (tribeId === this.humanTribe) this.clearUndo();
+    const city = this.cities.get(cityId)!;
     this.players[tribeId].gold -= 6;
     city.hasWall = true;
     this.addCityDev(city, 1);
@@ -1171,6 +1592,7 @@ export class GameEngine {
   trainUnit(tribeId: TribeId, cityId: string, unitType: UnitTypeId): boolean {
     const check = this.canTrainUnit(tribeId, cityId, unitType);
     if (!check.ok) return false;
+    if (tribeId === this.humanTribe) this.clearUndo();
     const city = this.cities.get(cityId)!;
     const def = UNITS[unitType];
     this.players[tribeId].gold -= def.cost;
@@ -1203,6 +1625,15 @@ export class GameEngine {
     }
   }
 
+  hasActiveGuardianFromCity(cityId: string, tribeId: TribeId): boolean {
+    for (const u of this.units.values()) {
+      if (u.ownerId === tribeId && u.homeCityId === cityId && UNITS[u.type].isGuardian) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   getNextPendingUpgrade(tribeId: TribeId): CityUpgradeChoice | null {
     for (const city of this.getPlayerCities(tribeId)) {
       if (city.pendingUpgrades.length > 0) {
@@ -1232,7 +1663,27 @@ export class GameEngine {
             optionB: { id: 'income1', label: '+1 Gold/Turn', desc: 'Permanent economy boost', icon: '💰' },
           };
         }
-        // Level 5+ offers BOTH Primary & Secondary Tribe Guardians!
+
+        // Level 5+: Summon Guardian if this city has no living Guardian; otherwise offer grand metropolis rewards!
+        if (this.hasActiveGuardianFromCity(city.id, tribeId)) {
+          return {
+            cityId: city.id,
+            level,
+            optionA: {
+              id: 'grand_treasury',
+              label: '+2 Gold/Turn',
+              desc: 'Metropolis prosperity (Guardian already active from this city)',
+              icon: '💰',
+            },
+            optionB: {
+              id: 'grand_levy',
+              label: '+10 Gold & +3 Pop',
+              desc: 'War chest + support 3 more units in this city',
+              icon: '⚔️',
+            },
+          };
+        }
+
         const g1 = UNITS[tribeDef.guardianUnit];
         const g2 = UNITS[tribeDef.secondaryGuardian];
         return {
@@ -1263,6 +1714,7 @@ export class GameEngine {
     const city = this.cities.get(cityId);
     if (!city || !city.ownerId || city.pendingUpgrades.length === 0) return false;
     const tribeId = city.ownerId;
+    if (tribeId === this.humanTribe) this.clearUndo();
     const level = city.pendingUpgrades.shift()!;
 
     if (optionId === 'gold5') {
@@ -1283,6 +1735,11 @@ export class GameEngine {
       this.addCityDev(city, 3);
     } else if (optionId === 'income1') {
       city.goldBonus += 1;
+    } else if (optionId === 'grand_treasury') {
+      city.goldBonus += 2;
+    } else if (optionId === 'grand_levy') {
+      this.players[tribeId].gold += 10;
+      city.popBonus += 3;
     } else if (optionId.startsWith('guardian:') || level >= 5) {
       const requested = optionId.startsWith('guardian:')
         ? (optionId.slice('guardian:'.length) as UnitTypeId)
@@ -1295,27 +1752,64 @@ export class GameEngine {
     return true;
   }
 
+  /** Fixed: NEVER stacks two units onto the same hex */
   private summonGuardian(city: City, tribeId: TribeId, gType: UnitTypeId): void {
+    const gCanFly = UNITS[gType].abilities.includes('flight');
+    const p = this.players[tribeId];
+    const canTileHost = (t: Tile, canFlyUnit: boolean) => {
+      if (this.getUnitAt(t.key)) return false;
+      if (t.terrain === 'ocean') return canFlyUnit || p.techs.has('ocean_admiral');
+      if (t.terrain === 'water') return canFlyUnit || p.techs.has('water_bomber');
+      return true;
+    };
+
+    const findFreeTileNear = (canFlyUnit: boolean): Tile | undefined => {
+      for (const rad of [1, 2, 3]) {
+        const candidates = hexInRange(city, rad)
+          .map((c) => this.tiles.get(hexKey(c.q, c.r)))
+          .filter((t): t is Tile => Boolean(t && t.key !== city.tileKey && canTileHost(t, canFlyUnit)));
+        // Prefer land tiles first
+        const land = candidates.find((t) => t.terrain !== 'water' && t.terrain !== 'ocean');
+        if (land) return land;
+        if (candidates[0]) return candidates[0];
+      }
+      return undefined;
+    };
+
     const existing = this.getUnitAt(city.tileKey);
-    let spawnKey = city.tileKey;
+    let spawnKey: string | null = city.tileKey;
+
     if (existing) {
-      const freeAdj = hexNeighbors(city)
-        .map((c) => this.tiles.get(hexKey(c.q, c.r)))
-        .find((t) => t && t.terrain !== 'ocean' && t.terrain !== 'water' && !this.getUnitAt(t.key));
-      if (freeAdj) {
-        if (existing.ownerId === tribeId) {
-          existing.q = freeAdj.q;
-          existing.r = freeAdj.r;
-          existing.tileKey = freeAdj.key;
+      if (existing.ownerId === tribeId) {
+        const existingCanFly = UNITS[existing.type].abilities.includes('flight');
+        const relocTile = findFreeTileNear(existingCanFly);
+        if (relocTile) {
+          existing.q = relocTile.q;
+          existing.r = relocTile.r;
+          existing.tileKey = relocTile.key;
+          const nowNaval = (relocTile.terrain === 'water' || relocTile.terrain === 'ocean') && !existingCanFly;
+          this.setUnitNavalState(existing, nowNaval);
+          spawnKey = city.tileKey;
         } else {
-          spawnKey = freeAdj.key;
+          const fallback = findFreeTileNear(gCanFly);
+          spawnKey = fallback ? fallback.key : null;
         }
       } else {
-        const anyFree = hexInRange(city, 2)
-          .map((c) => this.tiles.get(hexKey(c.q, c.r)))
-          .find((t) => t && !this.getUnitAt(t.key));
-        if (anyFree) spawnKey = anyFree.key;
+        const fallback = findFreeTileNear(gCanFly);
+        spawnKey = fallback ? fallback.key : null;
       }
+    }
+
+    if (!spawnKey || this.getUnitAt(spawnKey)) {
+      // Board completely packed around city: grant compensation instead of corrupting board
+      p.gold += 15;
+      this.pushEvent({
+        type: 'levelup',
+        tileKey: city.tileKey,
+        tribeId,
+        message: `No space near ${city.name} for Guardian — received +15 Gold instead!`,
+      });
+      return;
     }
 
     const gUnit = this.spawnUnit(gType, tribeId, city.id, spawnKey, false);
@@ -1338,10 +1832,35 @@ export class GameEngine {
         const occupier = this.getUnitAt(city.tileKey);
         if (occupier && occupier.ownerId === tribeId) {
           const prevOwner = city.ownerId;
+          const wasPrevCapital = city.isCapital;
           city.ownerId = tribeId;
           city.capturingBy = null;
           city.hasWall = false;
           city.connectedToCapital = false;
+          city.pendingUpgrades = [];
+
+          // Detach previous owner's units from this city so they don't eat new owner's Pop Cap
+          for (const u of this.units.values()) {
+            if (u.homeCityId === city.id && u.ownerId !== tribeId) {
+              u.homeCityId = null;
+            }
+          }
+
+          // If capturing tribe had lost its capital earlier, or prevOwner lost its capital, update acting capital
+          if (wasPrevCapital && prevOwner) {
+            city.isCapital = false;
+            const prevRemaining = this.getPlayerCities(prevOwner).sort((a, b) => b.level - a.level);
+            if (prevRemaining.length > 0 && !prevRemaining.some((c) => c.isCapital)) {
+              prevRemaining[0].isCapital = true;
+              prevRemaining[0].connectedToCapital = true;
+              this.updateTradeRoutes(prevOwner);
+            }
+          }
+          if (!this.getPlayerCities(tribeId).some((c) => c.isCapital)) {
+            city.isCapital = true;
+            city.connectedToCapital = true;
+          }
+
           this.tiles.get(city.tileKey)!.hasRoad = true;
           for (const c of hexInRange({ q: city.q, r: city.r }, city.borderRadius)) {
             const t = this.tiles.get(hexKey(c.q, c.r));
@@ -1376,12 +1895,29 @@ export class GameEngine {
     this.recomputeScores();
   }
 
+  /** Starts the next human turn after AI tribes have finished (used by both sync & animated turns) */
+  finishAiPhaseAndStartHumanTurn(): void {
+    this.clearUndo();
+    if (!this.gameOver) {
+      this.turn += 1;
+      if (this.config.mode === 'score' && this.turn > this.maxTurns) {
+        this.finishByScore();
+      } else {
+        this.startTribeTurn(this.humanTribe);
+        this.pushEvent({ type: 'turn', message: `Turn ${this.turn}` });
+      }
+    }
+    this.recomputeScores();
+    this.emitChange();
+  }
+
   advanceTurn(runAiTurnFn: (engine: GameEngine, tribeId: TribeId) => void): void {
     if (this.gameOver) return;
+    this.clearUndo();
 
     this.beginBatch();
     try {
-      for (const tribeId of TRIBE_LIST) {
+      for (const tribeId of this.activeTribes) {
         if (tribeId === this.humanTribe) continue;
         if (!this.players[tribeId].alive) continue;
         this.startTribeTurn(tribeId);
@@ -1410,7 +1946,7 @@ export class GameEngine {
   private checkEliminations(): void {
     if (this.gameOver) return;
 
-    for (const tribeId of TRIBE_LIST) {
+    for (const tribeId of this.activeTribes) {
       const p = this.players[tribeId];
       if (!p.alive) continue;
       if (this.getPlayerCities(tribeId).length === 0 && this.getPlayerUnits(tribeId).length === 0) {
@@ -1418,7 +1954,7 @@ export class GameEngine {
       }
     }
 
-    const aliveTribes = TRIBE_LIST.filter((t) => this.players[t].alive);
+    const aliveTribes = this.activeTribes.filter((t) => this.players[t].alive);
     if (aliveTribes.length === 1) {
       this.winner = aliveTribes[0];
       this.gameOver = true;
@@ -1430,17 +1966,19 @@ export class GameEngine {
       return;
     }
 
-    const capitals = Array.from(this.cities.values()).filter((c) => c.isCapital);
-    for (const tribeId of aliveTribes) {
-      if (capitals.every((c) => c.ownerId === tribeId)) {
-        this.winner = tribeId;
-        this.gameOver = true;
-        this.pushEvent({
-          type: tribeId === this.humanTribe ? 'victory' : 'defeat',
-          tribeId,
-          message: `${TRIBES[tribeId].name} controls all 4 Capitals!`,
-        });
-        return;
+    const origCapitals = Array.from(this.cities.values()).filter((c) => c.isOriginalCapital ?? c.isCapital);
+    if (origCapitals.length >= 2) {
+      for (const tribeId of aliveTribes) {
+        if (origCapitals.every((c) => c.ownerId === tribeId)) {
+          this.winner = tribeId;
+          this.gameOver = true;
+          this.pushEvent({
+            type: tribeId === this.humanTribe ? 'victory' : 'defeat',
+            tribeId,
+            message: `${TRIBES[tribeId].name} controls all ${origCapitals.length} Capitals!`,
+          });
+          return;
+        }
       }
     }
 
@@ -1455,7 +1993,7 @@ export class GameEngine {
     this.recomputeScores();
     let bestTribe: TribeId = this.humanTribe;
     let bestScore = -1;
-    for (const t of TRIBE_LIST) {
+    for (const t of this.activeTribes) {
       if (this.players[t].score > bestScore) {
         bestScore = this.players[t].score;
         bestTribe = t;
@@ -1471,7 +2009,7 @@ export class GameEngine {
   }
 
   recomputeScores(): void {
-    for (const tribeId of TRIBE_LIST) {
+    for (const tribeId of this.activeTribes) {
       const p = this.players[tribeId];
       const cities = this.getPlayerCities(tribeId);
       const units = this.getPlayerUnits(tribeId);

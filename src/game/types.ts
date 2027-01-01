@@ -195,11 +195,13 @@ export interface City {
   tileKey: string;
   ownerId: TribeId | null; // null = neutral village
   isCapital: boolean;
+  isOriginalCapital?: boolean;
   level: number;
   devPoints: number;
   devNeeded: number;
   hasWall: boolean;
   connectedToCapital: boolean;
+  tradeGrantedTribes?: TribeId[];
   borderRadius: number;
   popBonus: number;
   goldBonus: number;
@@ -238,6 +240,8 @@ export interface PlayerState {
 }
 
 export type MapSize = 'small' | 'normal' | 'large';
+export type MapType = 'continents' | 'pangaea' | 'archipelago';
+export type TribeCount = 2 | 3 | 4;
 export type Difficulty = 'easy' | 'normal' | 'hard';
 export type GameMode = 'domination' | 'score';
 
@@ -246,6 +250,8 @@ export interface GameConfig {
   mapSize: MapSize;
   difficulty: Difficulty;
   mode: GameMode;
+  mapType?: MapType;
+  tribeCount?: TribeCount;
 }
 
 export interface CombatPreview {
@@ -259,6 +265,7 @@ export interface CombatPreview {
   hellfireTargets: string[];
   knockbackTo: string | null;
   knockbackCrush: boolean;
+  knockbackCrushDamage: number;
 }
 
 export interface GameEvent {
@@ -272,6 +279,9 @@ export interface GameEvent {
     | 'kill'
     | 'harvest'
     | 'build'
+    | 'demolish'
+    | 'disband'
+    | 'undo'
     | 'road'
     | 'capture'
     | 'levelup'
@@ -309,12 +319,14 @@ export interface SerializedGameState {
   version: number;
   savedAt: number;
   config: GameConfig;
+  activeTribes?: TribeId[];
   turn: number;
   maxTurns: number;
   radius: number;
   nextUnitId: number;
   winner: TribeId | null;
   gameOver: boolean;
+  turnLog?: string[];
   tiles: Tile[];
   cities: City[];
   units: Unit[];

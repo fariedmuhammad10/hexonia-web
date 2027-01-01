@@ -2,8 +2,17 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>HEXONIA: Reborn v2 — 4 Tribes 3D Strategy</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta
+      name="description"
+      content="HEXONIA: Reborn — Low-Poly 3D Turn-Based 4X Strategy game featuring 4 unique tribes, dual Guardians, 5-path tech tree, naval combat, and active fog of war."
+    />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="manifest" href="./manifest.json" />
+    <title>HEXONIA: Reborn v4 — 4 Tribes 3D 4X Strategy</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -31,16 +40,26 @@
         </div>
 
         <div class="hud-right">
-          <button id="btn-tech" class="btn btn-primary">📚 Tech Tree <kbd>T</kbd></button>
-          <button id="btn-next-unit" class="btn btn-secondary" title="Cycle ready unit (Tab)">🧭 Next Unit</button>
-          <button id="btn-log" class="btn btn-secondary" title="Toggle Battle Log">📜 Log</button>
-          <button id="btn-rot-l" class="btn btn-icon" title="Rotate Left (Q)">↺</button>
-          <button id="btn-rot-r" class="btn btn-icon" title="Rotate Right (E)">↻</button>
-          <button id="btn-music" class="btn btn-icon" title="Toggle Music & Ambience">🎵</button>
-          <button id="btn-mute" class="btn btn-icon" title="Toggle Sound Effects">🔊</button>
-          <button id="btn-menu" class="btn btn-icon" title="New Game Menu">⚙️</button>
+          <button id="btn-tech" class="btn btn-primary">📚 Tech <kbd>T</kbd></button>
+          <button id="btn-next-unit" class="btn btn-secondary" title="Cycle ready unit (Tab)">🧭 Next</button>
+          <button id="btn-undo" class="btn btn-secondary" title="Undo last move (Z)" disabled>↩ Undo</button>
+          <button id="btn-mobile-tools" class="btn btn-icon mobile-only" title="More Controls">☰</button>
+          <div id="hud-tools-group" class="hud-tools-group">
+            <button id="btn-log" class="btn btn-secondary" title="Toggle Battle Log">📜 Log</button>
+            <button id="btn-rot-l" class="btn btn-icon" title="Rotate Left (Q)">↺</button>
+            <button id="btn-rot-r" class="btn btn-icon" title="Rotate Right (E)">↻</button>
+            <button id="btn-music" class="btn btn-icon" title="Toggle Music & Ambience">🎵</button>
+            <button id="btn-mute" class="btn btn-icon" title="Toggle Sound Effects">🔊</button>
+            <button id="btn-menu" class="btn btn-icon" title="Game Menu">⚙️</button>
+          </div>
         </div>
       </header>
+
+      <!-- AI Turn Playback Banner -->
+      <div id="ai-turn-banner" class="ai-turn-banner hidden">
+        <span id="ai-turn-text">⚔️ Enemy Turn...</span>
+        <button id="btn-skip-ai" class="btn-skip-ai">⏭ Skip</button>
+      </div>
 
       <!-- Leaderboard Popover -->
       <div id="leaderboard-panel" class="popover hidden">
@@ -57,14 +76,17 @@
       <!-- Toast Notifications -->
       <div id="toast-container"></div>
 
-      <!-- Combat Preview Tooltip -->
+      <!-- Desktop Combat Preview Tooltip -->
       <div id="combat-tooltip" class="hidden"></div>
+
+      <!-- Touch Combat Confirmation Banner -->
+      <div id="attack-confirm-bar" class="attack-confirm-bar hidden"></div>
 
       <!-- Bottom HUD Bar -->
       <footer id="bottom-hud" class="hidden">
         <div id="inspector-card" class="inspector-card">
           <div class="inspector-empty">
-            Click a unit, city, or tile to command your tribe. Drag to pan • Right-drag to rotate • Scroll to zoom.
+            Click a unit, city, or tile to command your tribe. Drag/WASD to pan • Right-drag/Q/E to rotate • Scroll to zoom.
           </div>
         </div>
 
@@ -86,9 +108,14 @@
             <div class="brand-hex">⬡</div>
             <div>
               <h1>HEXONIA <span>REBORN</span></h1>
-              <p class="subtitle">Low-Poly 3D Turn-Based 4X Strategy • v2.0 Unique Units, Dual Guardians & Trade Roads</p>
+              <p class="subtitle">Low-Poly 3D Turn-Based 4X Strategy • v4.0 Active Vision, Smart AI, Map Types & Dual Guardians</p>
             </div>
           </div>
+
+          <button id="btn-resume-active" class="btn-resume-active hidden">
+            <span>← RESUME CURRENT MATCH</span>
+            <span style="font-size:12px;opacity:0.85">Back to Board</span>
+          </button>
 
           <button id="btn-continue-save" class="btn-continue hidden"></button>
 
@@ -102,6 +129,22 @@
                 <button data-val="small">Small</button>
                 <button data-val="normal" class="active">Normal</button>
                 <button data-val="large">Large</button>
+              </div>
+            </div>
+            <div class="config-group">
+              <label>MAP TYPE</label>
+              <div class="seg-group" data-setting="mapType">
+                <button data-val="continents" class="active">Continents</button>
+                <button data-val="pangaea">Pangaea</button>
+                <button data-val="archipelago">Archipelago</button>
+              </div>
+            </div>
+            <div class="config-group">
+              <label>TRIBES</label>
+              <div class="seg-group" data-setting="tribeCount">
+                <button data-val="2">2</button>
+                <button data-val="3">3</button>
+                <button data-val="4" class="active">4</button>
               </div>
             </div>
             <div class="config-group">

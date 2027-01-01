@@ -3,6 +3,7 @@ import { TRIBES, UNITS } from '../game/data';
 import { GameEngine } from '../game/engine';
 import { getHellfireTiles, HEX_SIZE, hexCorners, hexKey, hexNeighbors, hexToWorld } from '../game/hex';
 import { BuildingType, City, GameEvent, ResourceType, Tile, TribeId, Unit } from '../game/types';
+import { disposeGroupChildren, disposeObject3D, getBasicMat, getStdMat } from './materials';
 import { createDetailedUnitMesh, UnitAnimParts } from './unitModels';
 
 interface FloatingText {
@@ -51,6 +52,12 @@ interface RingWaveAnim {
   maxScale: number;
 }
 
+interface TilePropAnimEntry {
+  blades: THREE.Object3D[];
+  trees: Array<{ obj: THREE.Object3D; phase: number }>;
+  hovers: Array<{ obj: THREE.Object3D; baseY: number; phase: number; amp: number }>;
+}
+
 export class Scene3D {
   private container: HTMLElement;
   private labelLayer: HTMLDivElement;
@@ -63,6 +70,7 @@ export class Scene3D {
   private worldGroup = new THREE.Group();
   private tileGroup = new THREE.Group();
   private skirtGroup = new THREE.Group();
+  private shroudGroup = new THREE.Group();
   private roadGroup = new THREE.Group();
   private borderGroup = new THREE.Group();
   private propGroup = new THREE.Group();
@@ -71,21 +79,29 @@ export class Scene3D {
   private fogGroup = new THREE.Group();
   private highlightGroup = new THREE.Group();
   private fxGroup = new THREE.Group();
+
   private terrainBuiltForEngine: GameEngine | null = null;
   private tilePropSignature = new Map<string, string>();
   private tilePropObjects = new Map<string, THREE.Object3D>();
+  private tilePropAnims = new Map<string, TilePropAnimEntry>();
 
   private tileMeshes = new Map<string, THREE.Mesh>();
   private unitMeshes = new Map<string, THREE.Group>();
   private unitAnims: UnitAnimParts[] = [];
   private unitFacings = new Map<string, number>();
   private fogMeshes = new Map<string, THREE.Group>();
-  private spinningBlades: THREE.Object3D[] = [];
-  private swayingTrees: Array<{ obj: THREE.Object3D; phase: number }> = [];
+  private fogHovers = new Map<string, { obj: THREE.Object3D; baseY: number; phase: number; amp: number }>();
   private foamRings: Array<{ mesh: THREE.Mesh; phase: number }> = [];
-  private ambientBirds: Array<{ root: THREE.Group; wingL: THREE.Mesh; wingR: THREE.Mesh; angle: number; radius: number; height: number; speed: number }> = [];
+  private ambientBirds: Array<{
+    root: THREE.Group;
+    wingL: THREE.Mesh;
+    wingR: THREE.Mesh;
+    angle: number;
+    radius: number;
+    height: number;
+    speed: number;
+  }> = [];
   private ambientMotes: Array<{ mesh: THREE.Mesh; baseX: number; baseY: number; baseZ: number; phase: number }> = [];
-  private hoveringObjects: Array<{ obj: THREE.Object3D; baseY: number; phase: number; amp: number }> = [];
 
   private cityLabels = new Map<string, HTMLDivElement>();
   private unitLabels = new Map<string, HTMLDivElement>();
@@ -96,11 +112,16 @@ export class Scene3D {
   private projectiles: ProjectileAnim[] = [];
   private ringWaves: RingWaveAnim[] = [];
 
-  // Camera orbit/pan state
+  // Smooth damped camera orbit/pan state
   private target = new THREE.Vector3(0, 0, 0);
+  private desiredTarget = new THREE.Vector3(0, 0, 0);
   private camYaw = Math.PI * 0.15;
+  private desiredYaw = Math.PI * 0.15;
   private camPitch = 0.82;
+  private desiredPitch = 0.82;
   private camDist = 17;
+  private desiredDist = 17;
+
   private isDragging = false;
   private isRotating = false;
   private dragMoved = false;
@@ -108,38 +129,73 @@ export class Scene3D {
   private activePointers = new Map<number, { x: number; y: number }>();
   private lastPinchDist = 0;
   private lastPinchAngle = 0;
+  private pressedKeys = new Set<string>();
+  private isModalOpenFn: () => boolean;
 
   // Interaction state
   private raycaster = new THREE.Raycaster();
   private pointerNdc = new THREE.Vector2();
   private hoveredTileKey: string | null = null;
   private selectedTileKey: string | null = null;
+  private confirmTargetKey: string | null = null;
   private reachableKeys: string[] = [];
   private attackableKeys: string[] = [];
 
-  private onTileClickCb: (tileKey: string) => void;
+  private onTileClickCb: (tileKey: string, pointerType: string) => void;
   private onTileHoverCb: (tileKey: string | null, clientX: number, clientY: number) => void;
   private onCameraMoveCb?: (x: number, z: number) => void;
 
   private animFrameId = 0;
   private clock = new THREE.Clock();
   private waterPlane: THREE.Mesh;
+  private waterBaseY: Float32Array;
 
-  private hexGeo = new THREE.CylinderGeometry(HEX_SIZE * 0.96, HEX_SIZE * 0.98, 0.5, 6);
-  private ringGeo = new THREE.RingGeometry(HEX_SIZE * 0.72, HEX_SIZE * 0.92, 6);
+  // Shared reusable geometries (never disposed until Scene3D.dispose!)
+  private hexGeo: THREE.CylinderGeometry;
+  private ringGeo: THREE.RingGeometry;
+  private shroudHexGeo: THREE.CylinderGeometry;
+  private foamGeo: THREE.RingGeometry;
+  private particleGeo: THREE.BoxGeometry;
+  private roadHubGeo: THREE.CylinderGeometry;
+
+  // Bound event listeners for clean disposal
+  private onWindowPointerMoveBound!: (e: PointerEvent) => void;
+  private onWindowPointerEndBound!: (e: PointerEvent) => void;
+  private onWindowResizeBound!: () => void;
+  private onWindowKeyDownBound!: (e: KeyboardEvent) => void;
+  private onWindowKeyUpBound!: (e: KeyboardEvent) => void;
+  private onWindowBlurBound!: () => void;
 
   constructor(
     container: HTMLElement,
     engine: GameEngine,
-    onTileClick: (tileKey: string) => void,
+    onTileClick: (tileKey: string, pointerType: string) => void,
     onTileHover: (tileKey: string | null, clientX: number, clientY: number) => void,
-    onCameraMove?: (x: number, z: number) => void
+    onCameraMove?: (x: number, z: number) => void,
+    isModalOpenFn: () => boolean = () => false
   ) {
     this.container = container;
     this.engine = engine;
     this.onTileClickCb = onTileClick;
     this.onTileHoverCb = onTileHover;
     this.onCameraMoveCb = onCameraMove;
+    this.isModalOpenFn = isModalOpenFn;
+
+    this.hexGeo = new THREE.CylinderGeometry(HEX_SIZE * 0.96, HEX_SIZE * 0.98, 0.5, 6);
+    this.hexGeo.userData.shared = true;
+    this.ringGeo = new THREE.RingGeometry(HEX_SIZE * 0.72, HEX_SIZE * 0.92, 6);
+    this.ringGeo.rotateX(-Math.PI / 2);
+    this.ringGeo.userData.shared = true;
+    this.shroudHexGeo = new THREE.CylinderGeometry(HEX_SIZE * 0.99, HEX_SIZE * 0.99, 0.03, 6);
+    this.shroudHexGeo.userData.shared = true;
+    this.foamGeo = new THREE.RingGeometry(HEX_SIZE * 0.96, HEX_SIZE * 1.12, 6);
+    this.foamGeo.rotateX(-Math.PI / 2);
+    this.foamGeo.rotateY(Math.PI / 6);
+    this.foamGeo.userData.shared = true;
+    this.particleGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
+    this.particleGeo.userData.shared = true;
+    this.roadHubGeo = new THREE.CylinderGeometry(0.18, 0.2, 0.04, 6);
+    this.roadHubGeo.userData.shared = true;
 
     this.labelLayer = document.createElement('div');
     this.labelLayer.className = 'scene-label-layer';
@@ -184,8 +240,14 @@ export class Scene3D {
     rim.position.set(-18, 12, -16);
     this.scene.add(rim);
 
-    const oceanGeo = new THREE.PlaneGeometry(170, 170, 28, 28);
+    // Animated rippling ocean plane (18x18 lightweight grid)
+    const oceanGeo = new THREE.PlaneGeometry(170, 170, 18, 18);
     oceanGeo.rotateX(-Math.PI / 2);
+    const posAttr = oceanGeo.attributes.position as THREE.BufferAttribute;
+    this.waterBaseY = new Float32Array(posAttr.count);
+    for (let i = 0; i < posAttr.count; i++) {
+      this.waterBaseY[i] = posAttr.getY(i);
+    }
     const oceanMat = new THREE.MeshStandardMaterial({
       color: '#1f9cd4',
       roughness: 0.24,
@@ -193,7 +255,7 @@ export class Scene3D {
       flatShading: false,
     });
     this.waterPlane = new THREE.Mesh(oceanGeo, oceanMat);
-    this.waterPlane.position.y = -0.24;
+    this.waterPlane.position.y = -0.25;
     this.waterPlane.receiveShadow = true;
     this.scene.add(this.waterPlane);
 
@@ -202,6 +264,7 @@ export class Scene3D {
     this.worldGroup.add(
       this.skirtGroup,
       this.tileGroup,
+      this.shroudGroup,
       this.roadGroup,
       this.borderGroup,
       this.propGroup,
@@ -213,12 +276,10 @@ export class Scene3D {
     );
     this.scene.add(this.worldGroup);
 
-    this.ringGeo.rotateX(-Math.PI / 2);
-
     this.bindEvents();
     this.rebuildAll();
-    this.focusOnHumanCapital();
-    this.updateCamera();
+    this.focusOnHumanCapital(true);
+    this.syncCameraNow();
     this.animate();
   }
 
@@ -227,38 +288,51 @@ export class Scene3D {
     this.terrainBuiltForEngine = null;
     this.unitFacings.clear();
     this.selectedTileKey = null;
+    this.confirmTargetKey = null;
     this.reachableKeys = [];
     this.attackableKeys = [];
     this.rebuildAll();
-    this.focusOnHumanCapital();
+    this.focusOnHumanCapital(true);
+    this.syncCameraNow();
   }
 
   getCameraTarget(): { x: number; z: number } {
     return { x: this.target.x, z: this.target.z };
   }
 
-  focusOnWorld(x: number, z: number): void {
-    this.target.set(x, 0, z);
-    this.updateCamera();
+  focusOnWorld(x: number, z: number, immediate = false): void {
+    this.desiredTarget.set(x, 0, z);
+    this.clampDesiredTarget();
+    if (immediate) {
+      this.target.copy(this.desiredTarget);
+      this.updateCameraTransform();
+    }
   }
 
-  focusOnTile(tileKey: string): void {
+  focusOnTile(tileKey: string, immediate = false): void {
     const tile = this.engine.getTile(tileKey);
     if (!tile) return;
     const { x, z } = hexToWorld(tile.q, tile.r);
-    this.target.set(x, 0, z);
-    this.updateCamera();
+    this.focusOnWorld(x, z, immediate);
   }
 
-  focusOnHumanCapital(): void {
-    const cap = this.engine.getPlayerCities(this.engine.humanTribe).find((c) => c.isCapital);
-    if (cap) this.focusOnTile(cap.tileKey);
+  focusOnHumanCapital(immediate = false): void {
+    const cap =
+      this.engine.getPlayerCities(this.engine.humanTribe).find((c) => c.isCapital) ??
+      this.engine.getPlayerCities(this.engine.humanTribe)[0];
+    if (cap) this.focusOnTile(cap.tileKey, immediate);
   }
 
-  setSelection(selectedKey: string | null, reachable: string[], attackable: string[]): void {
+  setSelection(
+    selectedKey: string | null,
+    reachable: string[],
+    attackable: string[],
+    confirmTargetKey: string | null = null
+  ): void {
     this.selectedTileKey = selectedKey;
     this.reachableKeys = reachable;
     this.attackableKeys = attackable;
+    this.confirmTargetKey = confirmTargetKey;
     this.rebuildHighlights();
   }
 
@@ -267,18 +341,15 @@ export class Scene3D {
     const { x, z } = hexToWorld(tile.q, tile.r);
     const hasCity = Boolean(this.engine.getCityAt(tileKey));
     const mountainLift = tile.terrain === 'mountain' ? 0.32 : 0;
-    // Courtyard offset when garrisoned inside a city, perched nicely on mountain peaks!
-    return new THREE.Vector3(
-      x + (hasCity ? 0.36 : 0),
-      this.tileTopY(tile) + mountainLift,
-      z + (hasCity ? 0.3 : 0)
-    );
+    return new THREE.Vector3(x + (hasCity ? 0.36 : 0), this.tileTopY(tile) + mountainLift, z + (hasCity ? 0.3 : 0));
   }
 
   handleEvents(events: GameEvent[]): void {
     const explored = this.engine.humanPlayer.explored;
+    const visible = this.engine.getVisibleTiles(this.engine.humanTribe);
+
     for (const ev of events) {
-      if (ev.type === 'move' && ev.unitId && ev.fromKey && ev.toKey) {
+      if ((ev.type === 'move' || ev.type === 'undo') && ev.unitId && ev.fromKey && ev.toKey) {
         const fromPos = this.getUnitWorldPos(ev.fromKey);
         const toPos = this.getUnitWorldPos(ev.toKey);
         const yaw = Math.atan2(toPos.x - fromPos.x, toPos.z - fromPos.z);
@@ -286,13 +357,13 @@ export class Scene3D {
         const movedMesh = this.unitMeshes.get(ev.unitId);
         if (movedMesh) movedMesh.rotation.y = yaw;
 
-        if (explored.has(ev.toKey)) {
+        if (visible.has(ev.toKey) || visible.has(ev.fromKey)) {
           this.moveAnims.push({
             unitId: ev.unitId,
             from: fromPos,
             to: toPos,
             t: 0,
-            duration: 0.26,
+            duration: 0.24,
           });
         }
       } else if (ev.type === 'projectile' && ev.fromKey && ev.toKey) {
@@ -304,11 +375,11 @@ export class Scene3D {
           const m = this.unitMeshes.get(ev.unitId);
           if (m) m.rotation.y = yaw;
         }
-        if (explored.has(ev.fromKey) || explored.has(ev.toKey)) {
+        if (visible.has(ev.fromKey) || visible.has(ev.toKey)) {
           this.spawnProjectile(ev.fromKey, ev.toKey, ev.unitType);
         }
       } else if (ev.type === 'attack' && ev.toKey && ev.damage) {
-        if (explored.has(ev.toKey)) {
+        if (visible.has(ev.toKey)) {
           const toPos = this.getUnitWorldPos(ev.toKey);
           this.spawnFloatingText(`-${ev.damage}`, toPos.clone().add(new THREE.Vector3(0, 1.38, 0)), '#ff5555');
           this.spawnBurst(toPos.clone().add(new THREE.Vector3(0, 0.55, 0)), '#ff7043', 10);
@@ -331,7 +402,7 @@ export class Scene3D {
       } else if (ev.type === 'hellfire' && ev.fromKey && ev.toKey) {
         const ft = this.engine.getTile(ev.fromKey);
         const tt = this.engine.getTile(ev.toKey);
-        if (ft && tt && explored.has(ev.toKey)) {
+        if (ft && tt && visible.has(ev.toKey)) {
           const fan = [tt, ...getHellfireTiles(ft, tt).map((c) => this.engine.getTile(hexKey(c.q, c.r))).filter(Boolean)];
           for (const tile of fan) {
             if (!tile) continue;
@@ -342,38 +413,41 @@ export class Scene3D {
         }
       } else if (ev.type === 'shockwave' && ev.tileKey) {
         const tt = this.engine.getTile(ev.tileKey);
-        if (tt && explored.has(ev.tileKey)) {
+        if (tt && visible.has(ev.tileKey)) {
           const p = hexToWorld(tt.q, tt.r);
           this.spawnRingWave(new THREE.Vector3(p.x, this.tileTopY(tt) + 0.12, p.z), '#38bdf8', 1.8);
           this.spawnBurst(new THREE.Vector3(p.x, this.tileTopY(tt) + 0.35, p.z), '#94a3b8', 16);
         }
       } else if (ev.type === 'heal_aura' && ev.tileKey) {
         const tt = this.engine.getTile(ev.tileKey);
-        if (tt && explored.has(ev.tileKey)) {
+        if (tt && visible.has(ev.tileKey)) {
           const p = hexToWorld(tt.q, tt.r);
           this.spawnRingWave(new THREE.Vector3(p.x, this.tileTopY(tt) + 0.15, p.z), '#4ade80', 2.4);
           this.spawnBurst(new THREE.Vector3(p.x, this.tileTopY(tt) + 0.5, p.z), '#86efac', 18);
         }
       } else if (ev.type === 'heal' && ev.tileKey && ev.damage) {
-        if (explored.has(ev.tileKey)) {
+        if (visible.has(ev.tileKey)) {
           const p = this.getUnitWorldPos(ev.tileKey);
           this.spawnFloatingText(`+${ev.damage} HP`, p.add(new THREE.Vector3(0, 1.15, 0)), '#4ade80');
         }
       } else if (ev.type === 'kill' && ev.tileKey) {
         const tt = this.engine.getTile(ev.tileKey);
-        if (tt && explored.has(ev.tileKey)) {
+        if (tt && visible.has(ev.tileKey)) {
           const p = hexToWorld(tt.q, tt.r);
           this.spawnBurst(new THREE.Vector3(p.x, this.tileTopY(tt) + 0.5, p.z), '#fbbf24', 18);
         }
       } else if (ev.type === 'guardian' && ev.tileKey) {
         const tt = this.engine.getTile(ev.tileKey);
-        if (tt && explored.has(ev.tileKey)) {
+        if (tt && visible.has(ev.tileKey)) {
           const p = hexToWorld(tt.q, tt.r);
           this.spawnFloatingText(`GUARDIAN!`, new THREE.Vector3(p.x, this.tileTopY(tt) + 1.6, p.z), '#ffd166');
           this.spawnRingWave(new THREE.Vector3(p.x, this.tileTopY(tt) + 0.15, p.z), '#facc15', 2.6);
           this.spawnBurst(new THREE.Vector3(p.x, this.tileTopY(tt) + 0.8, p.z), '#ffd166', 28);
         }
-      } else if ((ev.type === 'harvest' || ev.type === 'build' || ev.type === 'road' || ev.type === 'ruins') && ev.tileKey) {
+      } else if (
+        (ev.type === 'harvest' || ev.type === 'build' || ev.type === 'demolish' || ev.type === 'road' || ev.type === 'ruins') &&
+        ev.tileKey
+      ) {
         const tt = this.engine.getTile(ev.tileKey);
         if (tt && explored.has(ev.tileKey)) {
           const p = hexToWorld(tt.q, tt.r);
@@ -387,16 +461,19 @@ export class Scene3D {
     const from = this.getUnitWorldPos(fromKey).add(new THREE.Vector3(0, 0.65, 0));
     const to = this.getUnitWorldPos(toKey).add(new THREE.Vector3(0, 0.5, 0));
     const isArcane = unitType === 'oracle' || unitType === 'priest' || unitType === 'genie' || unitType === 'priestess';
-    const isBomb = unitType === 'cannon' || unitType === 'bomber' || unitType === 'admiral' || unitType === 'turtle_ship' || unitType === 'griffin';
+    const isBomb =
+      unitType === 'cannon' ||
+      unitType === 'bomber' ||
+      unitType === 'admiral' ||
+      unitType === 'turtle_ship' ||
+      unitType === 'griffin';
 
     const geo = isBomb
       ? new THREE.SphereGeometry(0.14, 7, 7)
       : isArcane
         ? new THREE.OctahedronGeometry(0.13, 0)
         : new THREE.CylinderGeometry(0.03, 0.03, 0.45, 5);
-    const mat = new THREE.MeshBasicMaterial({
-      color: isArcane ? '#38bdf8' : isBomb ? '#f97316' : '#fef08a',
-    });
+    const mat = getBasicMat(isArcane ? '#38bdf8' : isBomb ? '#f97316' : '#fef08a');
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.copy(from);
     this.fxGroup.add(mesh);
@@ -435,40 +512,19 @@ export class Scene3D {
     return 0.25 + tile.elevation * 0.4;
   }
 
-  /** Builds static 2-layer diorama hex tiles & initial fog clouds ONCE per match (zero per-turn stutter!) */
+  /** Builds static 2-layer diorama hex tiles & initial fog clouds ONCE per match */
   private buildStaticTerrain(): void {
-    this.clearGroup(this.tileGroup);
-    this.clearGroup(this.skirtGroup);
-    this.clearGroup(this.propGroup);
-    this.clearGroup(this.fogGroup);
+    disposeGroupChildren(this.tileGroup);
+    disposeGroupChildren(this.skirtGroup);
+    disposeGroupChildren(this.propGroup);
+    disposeGroupChildren(this.fogGroup);
     this.tileMeshes.clear();
     this.fogMeshes.clear();
+    this.fogHovers.clear();
     this.tilePropSignature.clear();
     this.tilePropObjects.clear();
-    this.spinningBlades = [];
-    this.swayingTrees = [];
+    this.tilePropAnims.clear();
     this.foamRings = [];
-    this.hoveringObjects = [];
-
-    const matCache = new Map<string, THREE.MeshStandardMaterial>();
-    const getTileMat = (color: string, isWater: boolean, flat: boolean) => {
-      const k = `${color}|${isWater}|${flat}`;
-      let m = matCache.get(k);
-      if (!m) {
-        m = new THREE.MeshStandardMaterial({
-          color,
-          roughness: isWater ? 0.22 : flat ? 0.9 : 0.72,
-          metalness: isWater ? 0.14 : 0.02,
-          flatShading: flat,
-        });
-        matCache.set(k, m);
-      }
-      return m;
-    };
-
-    const foamGeo = new THREE.RingGeometry(HEX_SIZE * 0.96, HEX_SIZE * 1.12, 6);
-    foamGeo.rotateX(-Math.PI / 2);
-    foamGeo.rotateY(Math.PI / 6);
 
     for (const tile of this.engine.tiles.values()) {
       const { x, z } = hexToWorld(tile.q, tile.r);
@@ -477,7 +533,10 @@ export class Scene3D {
       const tileHeight = Math.max(0.18, topY + 0.45);
 
       if (isWater) {
-        const mesh = new THREE.Mesh(this.hexGeo, getTileMat(this.getTileColor(tile), true, false));
+        const mesh = new THREE.Mesh(
+          this.hexGeo,
+          getStdMat(this.getTileColor(tile), { rough: 0.22, metal: 0.14, flat: false })
+        );
         mesh.scale.set(1, tileHeight / 0.5, 1);
         mesh.position.set(x, topY - tileHeight / 2, z);
         mesh.receiveShadow = true;
@@ -487,14 +546,17 @@ export class Scene3D {
       } else {
         const skirtColor = tile.biome === 'arabis' ? '#c29258' : '#8f6b47';
         const skirtH = Math.max(0.16, tileHeight - 0.12);
-        const skirt = new THREE.Mesh(this.hexGeo, getTileMat(skirtColor, false, true));
+        const skirt = new THREE.Mesh(this.hexGeo, getStdMat(skirtColor, { rough: 0.9, metal: 0.02, flat: true }));
         skirt.scale.set(0.97, skirtH / 0.5, 0.97);
         skirt.position.set(x, topY - 0.12 - skirtH / 2, z);
         skirt.castShadow = true;
         skirt.receiveShadow = true;
         this.skirtGroup.add(skirt);
 
-        const cap = new THREE.Mesh(this.hexGeo, getTileMat(this.getTileColor(tile), false, false));
+        const cap = new THREE.Mesh(
+          this.hexGeo,
+          getStdMat(this.getTileColor(tile), { rough: 0.72, metal: 0.02, flat: false })
+        );
         cap.scale.set(1.01, 0.14 / 0.5, 1.01);
         cap.position.set(x, topY - 0.07, z);
         cap.receiveShadow = true;
@@ -508,22 +570,27 @@ export class Scene3D {
           return !nt || nt.terrain === 'water' || nt.terrain === 'ocean';
         });
         if (touchesWater) {
-          const foam = new THREE.Mesh(
-            foamGeo,
-            new THREE.MeshBasicMaterial({ color: '#e0f7ff', transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false })
-          );
+          const foamMat = new THREE.MeshBasicMaterial({
+            color: '#e0f7ff',
+            transparent: true,
+            opacity: 0.5,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          });
+          const foam = new THREE.Mesh(this.foamGeo, foamMat);
           foam.position.set(x, -0.05, z);
           this.skirtGroup.add(foam);
           this.foamRings.push({ mesh: foam, phase: tile.q * 0.9 + tile.r * 1.4 });
         }
       }
 
-      // Create cloud for unexplored tiles (removed incrementally as explored!)
       if (!this.engine.humanPlayer.explored.has(tile.key)) {
-        const cloud = this.createFogCloud(tile.q, tile.r);
-        cloud.position.set(x, topY + 0.95, z);
+        const cloud = this.createFogCloud();
+        const baseY = topY + 0.95;
+        cloud.position.set(x, baseY, z);
         this.fogGroup.add(cloud);
         this.fogMeshes.set(tile.key, cloud);
+        this.fogHovers.set(tile.key, { obj: cloud, baseY, phase: tile.q * 0.7 + tile.r * 1.1, amp: 0.075 });
       }
     }
 
@@ -536,16 +603,20 @@ export class Scene3D {
     }
 
     const explored = this.engine.humanPlayer.explored;
+    const visible = this.engine.getVisibleTiles(this.engine.humanTribe);
 
-    // 1. Incrementally clear newly-explored fog clouds & update ONLY changed tile props!
+    // 1. Incrementally clear newly-explored fog clouds & update ONLY changed tile props (with zero orphan anim leaks!)
     for (const tile of this.engine.tiles.values()) {
       const isExp = explored.has(tile.key);
       if (isExp) {
         const cloud = this.fogMeshes.get(tile.key);
         if (cloud) {
           this.fogGroup.remove(cloud);
+          disposeObject3D(cloud);
           this.fogMeshes.delete(tile.key);
+          this.fogHovers.delete(tile.key);
         }
+
         const hasCity = Boolean(this.engine.getCityAt(tile.key));
         const sig = hasCity
           ? 'city'
@@ -554,28 +625,48 @@ export class Scene3D {
           const oldObj = this.tilePropObjects.get(tile.key);
           if (oldObj) {
             this.propGroup.remove(oldObj);
+            disposeObject3D(oldObj);
             this.tilePropObjects.delete(tile.key);
           }
+          this.tilePropAnims.delete(tile.key);
           this.tilePropSignature.set(tile.key, sig);
+
           if (!hasCity) {
             const { x, z } = hexToWorld(tile.q, tile.r);
             const topY = this.tileTopY(tile);
             const holder = new THREE.Group();
-            this.buildTilePropsInto(holder, tile, x, topY, z);
+            const animEntry: TilePropAnimEntry = { blades: [], trees: [], hovers: [] };
+            this.buildTilePropsInto(holder, animEntry, tile, x, topY, z);
             if (holder.children.length > 0) {
               this.propGroup.add(holder);
               this.tilePropObjects.set(tile.key, holder);
+              if (animEntry.blades.length || animEntry.trees.length || animEntry.hovers.length) {
+                this.tilePropAnims.set(tile.key, animEntry);
+              }
             }
           }
         }
       }
     }
 
-    // 2. Refresh lightweight dynamic layers (roads, borders, cities, units)
-    this.clearGroup(this.roadGroup);
-    this.clearGroup(this.borderGroup);
-    this.clearGroup(this.cityGroup);
-    this.clearGroup(this.unitGroup);
+    // 2. Refresh 2-Layer Fog-of-War shroud overlay for explored-but-unseen tiles
+    disposeGroupChildren(this.shroudGroup);
+    const shroudMat = getBasicMat('#0c2138', { transparent: true, opacity: 0.32, depthWrite: false });
+    for (const tile of this.engine.tiles.values()) {
+      if (explored.has(tile.key) && !visible.has(tile.key)) {
+        const { x, z } = hexToWorld(tile.q, tile.r);
+        const cap = new THREE.Mesh(this.shroudHexGeo, shroudMat);
+        cap.position.set(x, this.tileTopY(tile) + 0.015, z);
+        cap.renderOrder = 3;
+        this.shroudGroup.add(cap);
+      }
+    }
+
+    // 3. Refresh dynamic layers cleanly with proper disposal
+    disposeGroupChildren(this.roadGroup);
+    disposeGroupChildren(this.borderGroup);
+    disposeGroupChildren(this.cityGroup);
+    disposeGroupChildren(this.unitGroup);
     this.unitMeshes.clear();
     this.unitAnims = [];
 
@@ -599,7 +690,7 @@ export class Scene3D {
     }
 
     for (const unit of this.engine.units.values()) {
-      if (!explored.has(unit.tileKey)) continue;
+      if (!this.engine.isUnitVisibleTo(unit, this.engine.humanTribe, visible)) continue;
       const pos = this.getUnitWorldPos(unit.tileKey);
       const built = createDetailedUnitMesh(unit);
       built.group.position.copy(pos);
@@ -615,19 +706,17 @@ export class Scene3D {
 
   private rebuildRoads(): void {
     const explored = this.engine.humanPlayer.explored;
-    const roadMat = new THREE.MeshStandardMaterial({ color: '#d6c3a5', roughness: 0.95, flatShading: true });
+    const roadMat = getStdMat('#d6c3a5', { rough: 0.95, flat: true });
 
     for (const tile of this.engine.tiles.values()) {
       if (!tile.hasRoad || !explored.has(tile.key)) continue;
       const { x, z } = hexToWorld(tile.q, tile.r);
       const y = this.tileTopY(tile) + 0.025;
 
-      // Central cobble node
-      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.04, 6), roadMat);
+      const hub = new THREE.Mesh(this.roadHubGeo, roadMat);
       hub.position.set(x, y, z);
       this.roadGroup.add(hub);
 
-      // Connect to neighboring road tiles
       for (const nc of hexNeighbors(tile)) {
         const nk = hexKey(nc.q, nc.r);
         const nt = this.engine.getTile(nk);
@@ -654,13 +743,14 @@ export class Scene3D {
   }
 
   private initAmbientLife(): void {
-    // 6 graceful white seabirds circling high over the diorama island
-    const birdMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.5 });
+    const birdMat = getStdMat('#ffffff', { rough: 0.5 });
+    const wingGeo = new THREE.BoxGeometry(0.32, 0.03, 0.12);
+    wingGeo.userData.shared = true;
     for (let i = 0; i < 6; i++) {
       const root = new THREE.Group();
-      const wingL = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.03, 0.12), birdMat);
+      const wingL = new THREE.Mesh(wingGeo, birdMat);
       wingL.position.x = -0.16;
-      const wingR = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.03, 0.12), birdMat);
+      const wingR = new THREE.Mesh(wingGeo, birdMat);
       wingR.position.x = 0.16;
       root.add(wingL, wingR);
       this.scene.add(root);
@@ -675,9 +765,9 @@ export class Scene3D {
       });
     }
 
-    // 40 warm sunlit floating pollen/dust motes drifting gently
     const moteGeo = new THREE.SphereGeometry(0.04, 5, 5);
-    const moteMat = new THREE.MeshBasicMaterial({ color: '#fef3c7', transparent: true, opacity: 0.65 });
+    moteGeo.userData.shared = true;
+    const moteMat = getBasicMat('#fef3c7', { transparent: true, opacity: 0.65 });
     for (let i = 0; i < 40; i++) {
       const mesh = new THREE.Mesh(moteGeo, moteMat);
       const bx = (Math.random() - 0.5) * 26;
@@ -689,29 +779,32 @@ export class Scene3D {
     }
   }
 
-  private buildTilePropsInto(target: THREE.Group, tile: Tile, x: number, topY: number, z: number): void {
+  private buildTilePropsInto(
+    target: THREE.Group,
+    anim: TilePropAnimEntry,
+    tile: Tile,
+    x: number,
+    topY: number,
+    z: number
+  ): void {
     if (tile.terrain === 'mountain') {
       const mGroup = new THREE.Group();
       const bodyColor = tile.biome === 'arabis' ? '#c28f5e' : tile.biome === 'hann' ? '#6c7a76' : '#7b8794';
       const capColor = tile.biome === 'arabis' ? '#e7c99b' : '#f1f5f9';
+      const bodyMat = getStdMat(bodyColor, { flat: true, rough: 0.9 });
+      const capMat = getStdMat(capColor, { flat: true, rough: 0.6 });
       for (const pk of [
         { ox: 0, oz: 0, r: 0.52, h: 0.95 },
         { ox: -0.32, oz: 0.22, r: 0.34, h: 0.62 },
         { ox: 0.32, oz: -0.18, r: 0.3, h: 0.55 },
       ]) {
-        const cone = new THREE.Mesh(
-          new THREE.ConeGeometry(pk.r, pk.h, 5),
-          new THREE.MeshStandardMaterial({ color: bodyColor, flatShading: true, roughness: 0.9 })
-        );
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(pk.r, pk.h, 5), bodyMat);
         cone.position.set(pk.ox, pk.h / 2 - 0.04, pk.oz);
         cone.castShadow = true;
         cone.receiveShadow = true;
         mGroup.add(cone);
 
-        const cap = new THREE.Mesh(
-          new THREE.ConeGeometry(pk.r * 0.38, pk.h * 0.36, 5),
-          new THREE.MeshStandardMaterial({ color: capColor, flatShading: true, roughness: 0.6 })
-        );
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(pk.r * 0.38, pk.h * 0.36, 5), capMat);
         cap.position.set(pk.ox, pk.h * 0.82 - 0.04, pk.oz);
         mGroup.add(cap);
       }
@@ -733,7 +826,7 @@ export class Scene3D {
               { ox: 0.28, oz: 0.32, s: 0.72 },
             ];
       for (const tp of treePositions) {
-        const tree = this.createBiomeTree(tile.biome, tp.s);
+        const tree = this.createBiomeTree(tile.biome, tp.s, anim);
         tree.position.set(x + tp.ox, topY, z + tp.oz);
         target.add(tree);
       }
@@ -741,14 +834,8 @@ export class Scene3D {
 
     if (tile.hasRuins) {
       const rGroup = new THREE.Group();
-      const stoneMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', flatShading: true, roughness: 0.7 });
-      const goldMat = new THREE.MeshStandardMaterial({
-        color: '#fbbf24',
-        emissive: '#d97706',
-        emissiveIntensity: 0.45,
-        flatShading: true,
-        metalness: 0.4,
-      });
+      const stoneMat = getStdMat('#e2e8f0', { flat: true, rough: 0.7 });
+      const goldMat = getStdMat('#fbbf24', { emissive: '#d97706', emissiveInt: 0.45, flat: true, metal: 0.4 });
       const base = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.48, 0.14, 6), stoneMat);
       base.position.y = 0.07;
       const p1 = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.55, 0.14), stoneMat);
@@ -758,30 +845,27 @@ export class Scene3D {
       const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), goldMat);
       gem.position.set(0, 0.65, 0);
       rGroup.add(base, p1, p2, gem);
-      this.hoveringObjects.push({ obj: gem, baseY: 0.65, phase: tile.q * 1.3 + tile.r, amp: 0.08 });
+      anim.hovers.push({ obj: gem, baseY: 0.65, phase: tile.q * 1.3 + tile.r, amp: 0.08 });
       rGroup.position.set(x, topY, z);
       target.add(rGroup);
     }
 
     if (tile.resource) {
-      const resMesh = this.createResourceMesh(tile.resource, tile.terrain === 'mountain');
+      const resMesh = this.createResourceMesh(tile.resource, tile.terrain === 'mountain', anim, topY);
       resMesh.position.set(x, topY, z);
       target.add(resMesh);
     }
 
     if (tile.building) {
-      const bMesh = this.createBuildingMesh(tile.building);
+      const bMesh = this.createBuildingMesh(tile.building, anim);
       bMesh.position.set(x, topY, z);
       target.add(bMesh);
     }
   }
 
-  private createBiomeTree(biome: TribeId, scale: number): THREE.Group {
+  private createBiomeTree(biome: TribeId, scale: number, anim: TilePropAnimEntry): THREE.Group {
     const g = new THREE.Group();
-    const trunk = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.05, 0.08, 0.28, 8),
-      new THREE.MeshStandardMaterial({ color: '#7c4d2b', roughness: 0.85 })
-    );
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 0.28, 8), getStdMat('#7c4d2b', { rough: 0.85 }));
     trunk.position.y = 0.14;
     trunk.castShadow = true;
     g.add(trunk);
@@ -789,7 +873,7 @@ export class Scene3D {
     if (biome === 'arabis') {
       trunk.scale.set(0.9, 1.55, 0.9);
       trunk.position.y = 0.22;
-      const frondMat = new THREE.MeshStandardMaterial({ color: '#56ab42', roughness: 0.55 });
+      const frondMat = getStdMat('#56ab42', { rough: 0.55 });
       for (let i = 0; i < 5; i++) {
         const leaf = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.24, 5, 8), frondMat);
         const a = (i * Math.PI * 2) / 5;
@@ -800,9 +884,8 @@ export class Scene3D {
         g.add(leaf);
       }
     } else if (biome === 'hann') {
-      // Soft rounded sakura cherry blossom puff cluster!
-      const pink1 = new THREE.MeshStandardMaterial({ color: '#f9a8d4', roughness: 0.55 });
-      const pink2 = new THREE.MeshStandardMaterial({ color: '#f472b6', roughness: 0.55 });
+      const pink1 = getStdMat('#f9a8d4', { rough: 0.55 });
+      const pink2 = getStdMat('#f472b6', { rough: 0.55 });
       for (const [cx, cy, cz, r, m] of [
         [0, 0.44, 0, 0.24, pink1],
         [-0.14, 0.36, 0.09, 0.16, pink2],
@@ -814,40 +897,33 @@ export class Scene3D {
         g.add(puff);
       }
     } else if (biome === 'arthunion') {
-      const cMat = new THREE.MeshStandardMaterial({ color: '#27916f', roughness: 0.55 });
-      const crown = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.36, 6, 10), cMat);
+      const crown = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.36, 6, 10), getStdMat('#27916f', { rough: 0.55 }));
       crown.position.y = 0.48;
       crown.castShadow = true;
       g.add(crown);
     } else {
-      // Lush rounded cartoon Hexonia pine/oak cluster!
-      const g1 = new THREE.MeshStandardMaterial({ color: '#389844', roughness: 0.58 });
-      const g2 = new THREE.MeshStandardMaterial({ color: '#53b856', roughness: 0.55 });
-      const low = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), g1);
+      const low = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), getStdMat('#389844', { rough: 0.58 }));
       low.scale.set(1.1, 0.85, 1.1);
       low.position.y = 0.36;
       low.castShadow = true;
-      const top = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), g2);
+      const top = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), getStdMat('#53b856', { rough: 0.55 }));
       top.position.set(0.03, 0.54, 0.02);
       top.castShadow = true;
       g.add(low, top);
     }
 
     g.scale.setScalar(scale);
-    this.swayingTrees.push({ obj: g, phase: Math.random() * Math.PI * 2 });
+    anim.trees.push({ obj: g, phase: Math.random() * Math.PI * 2 });
     return g;
   }
 
-  private createResourceMesh(res: ResourceType, onMountain: boolean): THREE.Group {
+  private createResourceMesh(res: ResourceType, onMountain: boolean, anim: TilePropAnimEntry, baseY: number): THREE.Group {
     const g = new THREE.Group();
     if (res === 'fruit') {
-      const bush = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(0.24, 0),
-        new THREE.MeshStandardMaterial({ color: '#2f855a', flatShading: true })
-      );
+      const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.24, 0), getStdMat('#2f855a', { flat: true }));
       bush.position.set(0, 0.18, 0);
       g.add(bush);
-      const berryMat = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#991b1b', emissiveIntensity: 0.3 });
+      const berryMat = getStdMat('#ef4444', { emissive: '#991b1b', emissiveInt: 0.3 });
       for (const [bx, by, bz] of [
         [0.14, 0.25, 0.12],
         [-0.14, 0.22, 0.11],
@@ -858,23 +934,14 @@ export class Scene3D {
         g.add(b);
       }
     } else if (res === 'clam') {
-      const lower = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.26, 0.18, 0.08, 6),
-        new THREE.MeshStandardMaterial({ color: '#fbcfe8', flatShading: true })
-      );
+      const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.18, 0.08, 6), getStdMat('#fbcfe8', { flat: true }));
       lower.position.y = 0.06;
-      const pearl = new THREE.Mesh(
-        new THREE.SphereGeometry(0.11, 8, 8),
-        new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#bae6fd', emissiveIntensity: 0.5 })
-      );
+      const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), getStdMat('#ffffff', { emissive: '#bae6fd', emissiveInt: 0.5 }));
       pearl.position.y = 0.16;
       g.add(lower, pearl);
-      this.hoveringObjects.push({ obj: g, baseY: 0, phase: Math.random() * 6, amp: 0.04 });
+      anim.hovers.push({ obj: g, baseY, phase: Math.random() * 6, amp: 0.04 });
     } else if (res === 'cheese') {
-      const wedge = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.25, 0.25, 0.16, 3),
-        new THREE.MeshStandardMaterial({ color: '#fbbf24', flatShading: true })
-      );
+      const wedge = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 0.16, 3), getStdMat('#fbbf24', { flat: true }));
       wedge.position.set(0, 0.12, 0);
       const wedge2 = wedge.clone();
       wedge2.scale.setScalar(0.7);
@@ -882,13 +949,7 @@ export class Scene3D {
       wedge2.rotation.y = 1.2;
       g.add(wedge, wedge2);
     } else if (res === 'gem') {
-      const gemMat = new THREE.MeshStandardMaterial({
-        color: '#a855f7',
-        emissive: '#7e22ce',
-        emissiveIntensity: 0.55,
-        flatShading: true,
-        metalness: 0.3,
-      });
+      const gemMat = getStdMat('#a855f7', { emissive: '#7e22ce', emissiveInt: 0.55, flat: true, metal: 0.3 });
       const yOff = onMountain ? 0.36 : 0.1;
       for (const [gx, gz, h, rot] of [
         [0, 0.26, 0.38, 0.2],
@@ -902,26 +963,20 @@ export class Scene3D {
         g.add(c);
       }
     } else if (res === 'meat') {
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(0.28, 0.18, 0.18),
-        new THREE.MeshStandardMaterial({ color: '#9c5221', flatShading: true })
-      );
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.18, 0.18), getStdMat('#9c5221', { flat: true }));
       body.position.set(0.05, 0.16, 0.06);
-      const head = new THREE.Mesh(
-        new THREE.BoxGeometry(0.14, 0.14, 0.14),
-        new THREE.MeshStandardMaterial({ color: '#7c3f16', flatShading: true })
-      );
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.14), getStdMat('#7c3f16', { flat: true }));
       head.position.set(0.22, 0.21, 0.06);
       g.add(body, head);
     }
     return g;
   }
 
-  private createBuildingMesh(type: BuildingType): THREE.Group {
+  private createBuildingMesh(type: BuildingType, anim: TilePropAnimEntry): THREE.Group {
     const g = new THREE.Group();
-    const wood = new THREE.MeshStandardMaterial({ color: '#8b5a2b', flatShading: true });
-    const stone = new THREE.MeshStandardMaterial({ color: '#cbd5e1', flatShading: true });
-    const gold = new THREE.MeshStandardMaterial({ color: '#eab308', flatShading: true });
+    const wood = getStdMat('#8b5a2b', { flat: true });
+    const stone = getStdMat('#cbd5e1', { flat: true });
+    const gold = getStdMat('#eab308', { flat: true });
 
     if (type === 'farm') {
       for (let i = -1; i <= 1; i++) {
@@ -938,8 +993,9 @@ export class Scene3D {
       g.add(tower, roof);
       const hub = new THREE.Group();
       hub.position.set(0, 0.56, 0.18);
+      const sailMat = getStdMat('#f8fafc');
       for (let i = 0; i < 4; i++) {
-        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.36, 0.02), new THREE.MeshStandardMaterial({ color: '#f8fafc' }));
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.36, 0.02), sailMat);
         blade.position.y = 0.18;
         const arm = new THREE.Group();
         arm.rotation.z = (i * Math.PI) / 2;
@@ -947,10 +1003,10 @@ export class Scene3D {
         hub.add(arm);
       }
       g.add(hub);
-      this.spinningBlades.push(hub);
+      anim.blades.push(hub);
     } else if (type === 'coral_farm') {
-      const pink = new THREE.MeshStandardMaterial({ color: '#fb7185', flatShading: true });
-      const orange = new THREE.MeshStandardMaterial({ color: '#fb923c', flatShading: true });
+      const pink = getStdMat('#fb7185', { flat: true });
+      const orange = getStdMat('#fb923c', { flat: true });
       for (let i = 0; i < 4; i++) {
         const c = new THREE.Mesh(new THREE.DodecahedronGeometry(0.14, 0), i % 2 ? pink : orange);
         c.position.set(Math.cos(i * 1.6) * 0.25, 0.12, Math.sin(i * 1.6) * 0.25);
@@ -959,11 +1015,11 @@ export class Scene3D {
     } else if (type === 'fish_farm') {
       const dock = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.08, 0.55), wood);
       dock.position.y = 0.1;
-      const hut = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.3, 4), new THREE.MeshStandardMaterial({ color: '#38bdf8', flatShading: true }));
+      const hut = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.3, 4), getStdMat('#38bdf8', { flat: true }));
       hut.position.y = 0.29;
       g.add(dock, hut);
     } else if (type === 'camp') {
-      const tent = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.38, 4), new THREE.MeshStandardMaterial({ color: '#f97316', flatShading: true }));
+      const tent = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.38, 4), getStdMat('#f97316', { flat: true }));
       tent.position.y = 0.19;
       tent.castShadow = true;
       g.add(tent);
@@ -971,7 +1027,7 @@ export class Scene3D {
       const fence = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.04, 4, 6), wood);
       fence.rotation.x = Math.PI / 2;
       fence.position.y = 0.1;
-      const barn = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.24, 0.24), new THREE.MeshStandardMaterial({ color: '#dc2626', flatShading: true }));
+      const barn = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.24, 0.24), getStdMat('#dc2626', { flat: true }));
       barn.position.y = 0.14;
       g.add(fence, barn);
     } else if (type === 'mine' || type === 'quarry') {
@@ -979,7 +1035,7 @@ export class Scene3D {
       frame.position.set(0, 0.42, 0.22);
       const crystal = new THREE.Mesh(
         new THREE.OctahedronGeometry(0.14, 0),
-        new THREE.MeshStandardMaterial({ color: '#c084fc', emissive: '#6b21a8', emissiveIntensity: 0.4 })
+        getStdMat('#c084fc', { emissive: '#6b21a8', emissiveInt: 0.4 })
       );
       crystal.position.set(0, 0.68, 0.22);
       g.add(frame, crystal);
@@ -998,23 +1054,17 @@ export class Scene3D {
     const g = new THREE.Group();
     const isNeutral = city.ownerId === null;
     const tribeColors = city.ownerId ? TRIBES[city.ownerId].colors : null;
-    const wallMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', flatShading: true, roughness: 0.75 });
-    const roofMat = new THREE.MeshStandardMaterial({ color: tribeColors ? tribeColors.roof : '#94a3b8', flatShading: true, roughness: 0.55 });
-    const accentMat = new THREE.MeshStandardMaterial({
-      color: tribeColors ? tribeColors.accent : '#cbd5e1',
-      flatShading: true,
-      metalness: 0.3,
-    });
+    const wallMat = getStdMat('#e2e8f0', { flat: true, rough: 0.75 });
+    const roofMat = getStdMat(tribeColors ? tribeColors.roof : '#94a3b8', { flat: true, rough: 0.55 });
+    const accentMat = getStdMat(tribeColors ? tribeColors.accent : '#cbd5e1', { flat: true, metal: 0.3 });
 
-    const base = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.68, 0.74, 0.08, 6),
-      new THREE.MeshStandardMaterial({ color: '#cbd5e1', flatShading: true })
-    );
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.74, 0.08, 6), getStdMat('#cbd5e1', { flat: true }));
     base.position.y = 0.04;
     base.receiveShadow = true;
     g.add(base);
 
     if (isNeutral) {
+      const hutRoofMat = getStdMat('#b45309', { flat: true });
       for (const [hx, hz] of [
         [-0.22, -0.15],
         [0.24, -0.12],
@@ -1022,7 +1072,7 @@ export class Scene3D {
       ]) {
         const hut = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.18, 5), wallMat);
         hut.position.set(hx, 0.15, hz);
-        const roof = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.18, 5), new THREE.MeshStandardMaterial({ color: '#b45309', flatShading: true }));
+        const roof = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.18, 5), hutRoofMat);
         roof.position.set(hx, 0.32, hz);
         g.add(hut, roof);
       }
@@ -1087,7 +1137,7 @@ export class Scene3D {
     if (city.hasWall) {
       const wallRing = new THREE.Mesh(
         new THREE.CylinderGeometry(0.76, 0.78, 0.24, 6, 1, true),
-        new THREE.MeshStandardMaterial({ color: '#94a3b8', side: THREE.DoubleSide, flatShading: true })
+        getStdMat('#94a3b8', { side: THREE.DoubleSide, flat: true })
       );
       wallRing.position.y = 0.14;
       g.add(wallRing);
@@ -1096,306 +1146,9 @@ export class Scene3D {
     return g;
   }
 
-  private createUnitMesh(unit: Unit): THREE.Group {
+  private createFogCloud(): THREE.Group {
     const g = new THREE.Group();
-    const tribe = TRIBES[unit.ownerId];
-    const primaryMat = new THREE.MeshStandardMaterial({ color: tribe.colors.primary, flatShading: true });
-    const accentMat = new THREE.MeshStandardMaterial({ color: tribe.colors.accent, flatShading: true, metalness: 0.35 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: '#f3d2b3', flatShading: true });
-    const steelMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', flatShading: true, metalness: 0.5, roughness: 0.3 });
-    const woodMat = new THREE.MeshStandardMaterial({ color: '#78350f', flatShading: true });
-
-    // === NAVAL SHIP MODE ===
-    if (unit.isNaval) {
-      // Hann Iconic Ironclad Dragon Turtle Ship!
-      if (unit.type === 'turtle_ship') {
-        const hull = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.24, 0.94), woodMat);
-        hull.position.y = 0.18;
-        hull.castShadow = true;
-        const shell = new THREE.Mesh(new THREE.SphereGeometry(0.38, 7, 5, 0, Math.PI * 2, 0, Math.PI / 2), steelMat);
-        shell.scale.set(0.85, 0.65, 1.3);
-        shell.position.y = 0.28;
-        const dragonHead = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.36, 5), accentMat);
-        dragonHead.rotation.x = Math.PI / 2.2;
-        dragonHead.position.set(0, 0.34, 0.58);
-        const banner = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.4, 0.25), primaryMat);
-        banner.position.set(0, 0.66, -0.2);
-        g.add(hull, shell, dragonHead, banner);
-        this.hoveringObjects.push({ obj: g, baseY: 0, phase: unit.q + unit.r, amp: 0.04 });
-        return g;
-      }
-
-      const hullLen = unit.type === 'admiral' ? 0.92 : unit.type === 'bomber' ? 0.78 : 0.65;
-      const hull = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.22, hullLen), woodMat);
-      hull.position.y = 0.16;
-      hull.castShadow = true;
-      const prow = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.28, 4), woodMat);
-      prow.rotation.x = Math.PI / 2;
-      prow.position.set(0, 0.18, hullLen / 2 + 0.1);
-      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.72, 5), woodMat);
-      mast.position.y = 0.52;
-      const sail = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.42, 0.05), primaryMat);
-      sail.position.set(0, 0.58, 0.05);
-      sail.castShadow = true;
-      g.add(hull, prow, mast, sail);
-
-      if (unit.type === 'admiral' || unit.type === 'bomber') {
-        const cannon = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.32, 6), steelMat);
-        cannon.rotation.x = Math.PI / 2;
-        cannon.position.set(0, 0.32, hullLen * 0.38);
-        g.add(cannon);
-      }
-      this.hoveringObjects.push({ obj: g, baseY: 0, phase: unit.q + unit.r, amp: 0.04 });
-      return g;
-    }
-
-    // === PRIMARY GUARDIANS ===
-    if (unit.type === 'stone_golem') {
-      const rockMat = new THREE.MeshStandardMaterial({ color: '#64748b', flatShading: true, roughness: 0.9 });
-      const runeMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.9 });
-      const torso = new THREE.Mesh(new THREE.DodecahedronGeometry(0.36, 0), rockMat);
-      torso.position.y = 0.55;
-      torso.castShadow = true;
-      const head = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.22, 0.24), rockMat);
-      head.position.y = 0.92;
-      const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.12, 0), runeMat);
-      core.position.set(0, 0.56, 0.32);
-      const armL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.48, 0.18), rockMat);
-      armL.position.set(-0.42, 0.48, 0);
-      const armR = armL.clone();
-      armR.position.x = 0.42;
-      g.add(torso, head, core, armL, armR);
-      return g;
-    }
-
-    if (unit.type === 'griffin') {
-      const featherMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', flatShading: true });
-      const body = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.24, 0.52), accentMat);
-      body.position.y = 0.68;
-      body.castShadow = true;
-      const head = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.26, 5), featherMat);
-      head.rotation.x = Math.PI / 2;
-      head.position.set(0, 0.82, 0.32);
-      const wingL = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.06, 0.28), featherMat);
-      wingL.position.set(-0.38, 0.78, 0);
-      wingL.rotation.z = 0.35;
-      const wingR = wingL.clone();
-      wingR.position.x = 0.38;
-      wingR.rotation.z = -0.35;
-      g.add(body, head, wingL, wingR);
-      this.hoveringObjects.push({ obj: g, baseY: 0, phase: unit.q * 2, amp: 0.1 });
-      return g;
-    }
-
-    if (unit.type === 'ifrit') {
-      const fireMat = new THREE.MeshStandardMaterial({
-        color: '#f97316',
-        emissive: '#ea580c',
-        emissiveIntensity: 0.75,
-        flatShading: true,
-      });
-      const tail = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.55, 6), fireMat);
-      tail.rotation.x = Math.PI;
-      tail.position.y = 0.42;
-      const chest = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 0), fireMat);
-      chest.position.y = 0.78;
-      const crown = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.04, 5, 6), accentMat);
-      crown.rotation.x = Math.PI / 2;
-      crown.position.y = 1.08;
-      g.add(tail, chest, crown);
-      this.hoveringObjects.push({ obj: g, baseY: 0, phase: unit.r * 2, amp: 0.1 });
-      return g;
-    }
-
-    if (unit.type === 'tiger') {
-      const furMat = new THREE.MeshStandardMaterial({ color: '#f59e0b', flatShading: true });
-      const stripeMat = new THREE.MeshStandardMaterial({ color: '#1e293b', flatShading: true });
-      const body = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.26, 0.58), furMat);
-      body.position.y = 0.32;
-      body.castShadow = true;
-      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.28, 0.1), stripeMat);
-      stripe.position.y = 0.32;
-      const head = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.24, 0.24), furMat);
-      head.position.set(0, 0.44, 0.34);
-      const armor = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.14, 0.22), primaryMat);
-      armor.position.set(0, 0.44, 0.1);
-      g.add(body, stripe, head, armor);
-      return g;
-    }
-
-    // === SECONDARY GUARDIANS (Oracle, Priest, Genie, Priestess) ===
-    if (unit.type === 'genie') {
-      const genieMat = new THREE.MeshStandardMaterial({
-        color: '#22d3ee',
-        emissive: '#0891b2',
-        emissiveIntensity: 0.65,
-        flatShading: true,
-      });
-      const swirl = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.55, 6), genieMat);
-      swirl.rotation.x = Math.PI;
-      swirl.position.y = 0.45;
-      const chest = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 0), genieMat);
-      chest.position.y = 0.8;
-      const turban = new THREE.Mesh(new THREE.SphereGeometry(0.16, 7, 6), accentMat);
-      turban.position.y = 1.1;
-      g.add(swirl, chest, turban);
-      this.hoveringObjects.push({ obj: g, baseY: 0, phase: unit.q + 1.5, amp: 0.1 });
-      return g;
-    }
-
-    if (unit.type === 'oracle' || unit.type === 'priest' || unit.type === 'priestess') {
-      const robeColor = unit.type === 'oracle' ? '#38bdf8' : unit.type === 'priest' ? '#f8fafc' : '#e11d48';
-      const glowColor = unit.type === 'priestess' ? '#34d399' : '#fde047';
-      const robe = new THREE.Mesh(
-        new THREE.ConeGeometry(0.25, 0.68, 7),
-        new THREE.MeshStandardMaterial({ color: robeColor, flatShading: true })
-      );
-      robe.position.y = 0.36;
-      robe.castShadow = true;
-      const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 7, 7), skinMat);
-      head.position.y = 0.74;
-      const halo = new THREE.Mesh(
-        new THREE.TorusGeometry(0.2, 0.035, 5, 10),
-        new THREE.MeshStandardMaterial({ color: glowColor, emissive: glowColor, emissiveIntensity: 0.75 })
-      );
-      halo.position.set(0, 0.86, -0.08);
-      const staff = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.88, 5), accentMat);
-      staff.position.set(0.22, 0.48, 0.1);
-      const orb = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.1, 0),
-        new THREE.MeshStandardMaterial({ color: glowColor, emissive: glowColor, emissiveIntensity: 0.9 })
-      );
-      orb.position.set(0.22, 0.96, 0.1);
-      g.add(robe, head, halo, staff, orb);
-      return g;
-    }
-
-    // === CANNON ===
-    if (unit.type === 'cannon') {
-      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 0.56, 7), steelMat);
-      barrel.rotation.x = Math.PI / 2.4;
-      barrel.position.set(0, 0.34, 0.06);
-      barrel.castShadow = true;
-      const wheelL = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.06, 8), woodMat);
-      wheelL.rotation.z = Math.PI / 2;
-      wheelL.position.set(-0.22, 0.18, 0);
-      const wheelR = wheelL.clone();
-      wheelR.position.x = 0.22;
-      const badge = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 0.26), primaryMat);
-      badge.position.set(0, 0.22, -0.04);
-      g.add(barrel, wheelL, wheelR, badge);
-      return g;
-    }
-
-    // === CAVALRY (Horseman / Knight / Paladin) ===
-    if (unit.type === 'horseman' || unit.type === 'knight' || unit.type === 'paladin') {
-      const isPaladin = unit.type === 'paladin';
-      const horseMat = new THREE.MeshStandardMaterial({
-        color: isPaladin ? '#fef3c7' : unit.type === 'knight' ? '#f1f5f9' : '#92400e',
-        flatShading: true,
-      });
-      const hBody = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.24, 0.48), horseMat);
-      hBody.position.y = 0.28;
-      hBody.castShadow = true;
-      const hNeck = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 0.14), horseMat);
-      hNeck.position.set(0, 0.44, 0.2);
-      const rider = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.3, 6), isPaladin ? accentMat : primaryMat);
-      rider.position.set(0, 0.54, 0);
-      const head = new THREE.Mesh(new THREE.SphereGeometry(0.11, 6, 6), isPaladin || unit.type === 'knight' ? steelMat : skinMat);
-      head.position.set(0, 0.74, 0);
-      const lance = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.035, 0.82, 5), isPaladin || unit.type === 'knight' ? accentMat : woodMat);
-      lance.rotation.x = Math.PI / 2.6;
-      lance.position.set(0.17, 0.56, 0.24);
-      g.add(hBody, hNeck, rider, head, lance);
-      if (isPaladin) {
-        const shield = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.3, 0.05), primaryMat);
-        shield.position.set(-0.18, 0.5, 0.1);
-        g.add(shield);
-      }
-      return g;
-    }
-
-    // === INFANTRY & UNIQUE LAND UNITS ===
-    const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, 0.07, 6), primaryMat);
-    pedestal.position.y = 0.035;
-    g.add(pedestal);
-
-    const torso = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.13, 0.17, 0.34, 6),
-      unit.type === 'assassin' ? new THREE.MeshStandardMaterial({ color: '#1e293b', flatShading: true }) : primaryMat
-    );
-    torso.position.y = 0.25;
-    torso.castShadow = true;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.12, 7, 7), skinMat);
-    head.position.y = 0.5;
-    head.castShadow = true;
-    const helm = new THREE.Mesh(
-      new THREE.ConeGeometry(0.14, 0.16, 6),
-      unit.type === 'swordsman' || unit.type === 'guard' || unit.type === 'arbalist' ? steelMat : primaryMat
-    );
-    helm.position.y = 0.61;
-    g.add(torso, head, helm);
-
-    if (unit.type === 'guard') {
-      const shield = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.42, 0.06), steelMat);
-      shield.position.set(0, 0.32, 0.2);
-      const trim = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.24, 0.07), accentMat);
-      trim.position.set(0, 0.32, 0.21);
-      g.add(shield, trim);
-    } else if (unit.type === 'spearman') {
-      const spear = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.85, 5), woodMat);
-      spear.position.set(0.18, 0.45, 0.08);
-      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.16, 4), steelMat);
-      tip.position.set(0.18, 0.9, 0.08);
-      g.add(spear, tip);
-    } else if (unit.type === 'archer') {
-      const bow = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.025, 4, 8, Math.PI), woodMat);
-      bow.rotation.z = -Math.PI / 2;
-      bow.position.set(0.18, 0.38, 0.14);
-      g.add(bow);
-    } else if (unit.type === 'arbalist') {
-      const stock = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.07, 0.42), woodMat);
-      stock.position.set(0.16, 0.36, 0.18);
-      const prod = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.05, 0.06), steelMat);
-      prod.position.set(0.16, 0.36, 0.32);
-      g.add(stock, prod);
-    } else if (unit.type === 'assassin') {
-      const d1 = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.3, 0.06), steelMat);
-      d1.position.set(0.2, 0.32, 0.14);
-      d1.rotation.x = 0.65;
-      const d2 = d1.clone();
-      d2.position.x = -0.2;
-      const scarf = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.08, 0.14), accentMat);
-      scarf.position.set(0, 0.44, 0.04);
-      g.add(d1, d2, scarf);
-    } else if (unit.type === 'swordsman') {
-      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.46, 0.04), steelMat);
-      blade.position.set(0.2, 0.46, 0.12);
-      blade.rotation.x = 0.3;
-      const crest = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.14, 0.2), accentMat);
-      crest.position.set(0, 0.68, 0);
-      g.add(blade, crest);
-    } else if (unit.type === 'bomber' || unit.type === 'admiral' || unit.type === 'turtle_ship') {
-      const hat = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.08, 0.18), new THREE.MeshStandardMaterial({ color: '#1e293b', flatShading: true }));
-      hat.position.y = 0.63;
-      const bomb = new THREE.Mesh(new THREE.SphereGeometry(0.1, 6, 6), new THREE.MeshStandardMaterial({ color: '#1e293b' }));
-      bomb.position.set(0.2, 0.32, 0.12);
-      g.add(hat, bomb);
-    } else {
-      const sword = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.32, 0.04), steelMat);
-      sword.position.set(0.18, 0.38, 0.1);
-      const shield = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.04, 6), woodMat);
-      shield.rotation.x = Math.PI / 2;
-      shield.position.set(-0.18, 0.3, 0.12);
-      g.add(sword, shield);
-    }
-
-    return g;
-  }
-
-  private createFogCloud(q: number, r: number): THREE.Group {
-    const g = new THREE.Group();
-    const mat = new THREE.MeshStandardMaterial({ color: '#fbfdff', roughness: 0.85, flatShading: false });
+    const mat = getStdMat('#fbfdff', { rough: 0.85, flat: false });
     for (const [px, py, pz, pr] of [
       [0, 0.12, 0, 0.56],
       [-0.38, 0.02, 0.14, 0.42],
@@ -1408,12 +1161,11 @@ export class Scene3D {
       m.position.set(px, py, pz);
       g.add(m);
     }
-    this.hoveringObjects.push({ obj: g, baseY: 0, phase: q * 0.7 + r * 1.1, amp: 0.075 });
     return g;
   }
 
   private rebuildTerritoryBorders(): void {
-    this.clearGroup(this.borderGroup);
+    disposeGroupChildren(this.borderGroup);
     const explored = this.engine.humanPlayer.explored;
     const dirToEdge: Array<[number, number]> = [
       [0, 1],
@@ -1430,7 +1182,7 @@ export class Scene3D {
       if (!city || !city.ownerId) continue;
 
       const owner = city.ownerId;
-      const color = TRIBES[owner].colors.primary;
+      const mat = getBasicMat(TRIBES[owner].colors.primary);
       const { x, z } = hexToWorld(tile.q, tile.r);
       const topY = this.tileTopY(tile) + 0.03;
       const corners = hexCorners(x, z, HEX_SIZE * 0.94);
@@ -1447,10 +1199,7 @@ export class Scene3D {
         const p2 = corners[c2];
         const dx = p2.x - p1.x;
         const dz = p2.z - p1.z;
-        const bar = new THREE.Mesh(
-          new THREE.BoxGeometry(Math.hypot(dx, dz), 0.06, 0.09),
-          new THREE.MeshBasicMaterial({ color })
-        );
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(Math.hypot(dx, dz), 0.06, 0.09), mat);
         bar.position.set((p1.x + p2.x) / 2, topY, (p1.z + p2.z) / 2);
         bar.rotation.y = -Math.atan2(dz, dx);
         this.borderGroup.add(bar);
@@ -1458,24 +1207,22 @@ export class Scene3D {
     }
   }
 
+  /** Uses cached shared materials & ringGeo -> ZERO GPU allocations on mouse hover! */
   private rebuildHighlights(): void {
-    this.clearGroup(this.highlightGroup);
+    disposeGroupChildren(this.highlightGroup);
 
-    const addRing = (tileKey: string, color: string, opacity = 0.9, scale = 1) => {
+    const addRing = (tileKey: string, color: string, opacity = 0.9, scale = 1, order = 10) => {
       const tile = this.engine.getTile(tileKey);
       if (!tile) return;
       const { x, z } = hexToWorld(tile.q, tile.r);
-      const ring = new THREE.Mesh(
-        this.ringGeo,
-        new THREE.MeshBasicMaterial({
-          color,
-          transparent: true,
-          opacity,
-          side: THREE.DoubleSide,
-          depthTest: false,
-        })
-      );
-      ring.renderOrder = 10;
+      const mat = getBasicMat(color, {
+        transparent: true,
+        opacity,
+        side: THREE.DoubleSide,
+        depthTest: false,
+      });
+      const ring = new THREE.Mesh(this.ringGeo, mat);
+      ring.renderOrder = order;
       ring.rotation.z = Math.PI / 6;
       ring.position.set(x, this.tileTopY(tile) + 0.06, z);
       ring.scale.setScalar(scale);
@@ -1484,9 +1231,13 @@ export class Scene3D {
 
     for (const rk of this.reachableKeys) addRing(rk, '#22d3ee', 0.88, 0.95);
     for (const ak of this.attackableKeys) addRing(ak, '#ef4444', 0.95, 1.0);
-    if (this.selectedTileKey) addRing(this.selectedTileKey, '#fde047', 1.0, 1.02);
+    if (this.confirmTargetKey) {
+      addRing(this.confirmTargetKey, '#facc15', 1.0, 1.08, 12);
+      addRing(this.confirmTargetKey, '#ef4444', 0.95, 0.86, 12);
+    }
+    if (this.selectedTileKey) addRing(this.selectedTileKey, '#fde047', 1.0, 1.02, 11);
     if (this.hoveredTileKey && this.hoveredTileKey !== this.selectedTileKey) {
-      addRing(this.hoveredTileKey, '#ffffff', 0.45, 0.98);
+      addRing(this.hoveredTileKey, '#ffffff', 0.45, 0.98, 9);
     }
   }
 
@@ -1526,10 +1277,16 @@ export class Scene3D {
     const ready = isHuman && this.engine.canUnitAct(unit);
     const isGuardian = Boolean(UNITS[unit.type].isGuardian);
     const isUnique = Boolean(UNITS[unit.type].tribeOnly);
+    const tile = this.engine.getTile(unit.tileKey);
+    const isStealthed =
+      UNITS[unit.type].abilities.includes('stealth') &&
+      tile !== undefined &&
+      (tile.terrain === 'forest' || tile.terrain === 'mountain');
 
     el.innerHTML = `
       <div class="unit-badge ${ready ? 'unit-ready' : ''} ${isGuardian ? 'unit-guardian' : ''} ${isUnique ? 'unit-unique' : ''}" style="border-color:${color}">
         ${unit.veteran ? '<span class="vet-star">★</span>' : ''}
+        ${isStealthed ? '<span title="Stealthed">👁️‍🗨️</span>' : ''}
         <span class="unit-hp-num">${unit.hp}</span>
         <div class="unit-hp-bar"><div class="unit-hp-fill" style="width:${hpPct}%;background:${hpPct > 40 ? '#4ade80' : '#f87171'}"></div></div>
       </div>
@@ -1548,10 +1305,9 @@ export class Scene3D {
   }
 
   private spawnBurst(origin: THREE.Vector3, color: string, count: number): void {
-    const geo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
-    const mat = new THREE.MeshBasicMaterial({ color });
+    const mat = getBasicMat(color);
     for (let i = 0; i < count; i++) {
-      const m = new THREE.Mesh(geo, mat);
+      const m = new THREE.Mesh(this.particleGeo, mat);
       m.position.copy(origin);
       this.fxGroup.add(m);
       const angle = Math.random() * Math.PI * 2;
@@ -1605,11 +1361,22 @@ export class Scene3D {
     }
   }
 
-  private updateCamera(): void {
+  private clampDesiredTarget(): void {
     const maxPan = this.engine.radius * HEX_SIZE * 1.45;
-    this.target.x = Math.max(-maxPan, Math.min(maxPan, this.target.x));
-    this.target.z = Math.max(-maxPan, Math.min(maxPan, this.target.z));
+    this.desiredTarget.x = Math.max(-maxPan, Math.min(maxPan, this.desiredTarget.x));
+    this.desiredTarget.z = Math.max(-maxPan, Math.min(maxPan, this.desiredTarget.z));
+  }
 
+  private syncCameraNow(): void {
+    this.clampDesiredTarget();
+    this.target.copy(this.desiredTarget);
+    this.camYaw = this.desiredYaw;
+    this.camPitch = this.desiredPitch;
+    this.camDist = this.desiredDist;
+    this.updateCameraTransform();
+  }
+
+  private updateCameraTransform(): void {
     const horiz = Math.cos(this.camPitch) * this.camDist;
     const vert = Math.sin(this.camPitch) * this.camDist;
     this.camera.position.set(
@@ -1622,8 +1389,7 @@ export class Scene3D {
   }
 
   rotateCamera(deltaYaw: number): void {
-    this.camYaw += deltaYaw;
-    this.updateCamera();
+    this.desiredYaw += deltaYaw;
   }
 
   private bindEvents(): void {
@@ -1635,7 +1401,6 @@ export class Scene3D {
       this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
       if (this.activePointers.size === 2) {
-        // Enter 2-finger pinch zoom & rotate mode (mobile!)
         const pts = Array.from(this.activePointers.values());
         this.lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
         this.lastPinchAngle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
@@ -1651,7 +1416,7 @@ export class Scene3D {
       this.lastPointer = { x: e.clientX, y: e.clientY };
     });
 
-    window.addEventListener('pointermove', (e) => {
+    this.onWindowPointerMoveBound = (e: PointerEvent) => {
       if (this.activePointers.has(e.pointerId)) {
         this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       }
@@ -1662,12 +1427,11 @@ export class Scene3D {
         const angle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
         if (this.lastPinchDist > 0) {
           const deltaDist = dist - this.lastPinchDist;
-          this.camDist = Math.max(7.5, Math.min(34, this.camDist - deltaDist * 0.045));
+          this.desiredDist = Math.max(7.5, Math.min(34, this.desiredDist - deltaDist * 0.045));
           let deltaAngle = angle - this.lastPinchAngle;
           if (deltaAngle > Math.PI) deltaAngle -= Math.PI * 2;
           if (deltaAngle < -Math.PI) deltaAngle += Math.PI * 2;
-          this.camYaw -= deltaAngle * 0.9;
-          this.updateCamera();
+          this.desiredYaw -= deltaAngle * 0.9;
         }
         this.lastPinchDist = dist;
         this.lastPinchAngle = angle;
@@ -1679,23 +1443,22 @@ export class Scene3D {
       if (Math.abs(dx) > 5 || Math.abs(dy) > 5) this.dragMoved = true;
 
       if (this.isRotating) {
-        this.camYaw -= dx * 0.008;
-        this.camPitch = Math.max(0.45, Math.min(1.28, this.camPitch + dy * 0.005));
-        this.updateCamera();
+        this.desiredYaw -= dx * 0.008;
+        this.desiredPitch = Math.max(0.45, Math.min(1.28, this.desiredPitch + dy * 0.005));
       } else if (this.isDragging) {
         const panSpeed = this.camDist * 0.0014;
         const cos = Math.cos(this.camYaw);
         const sin = Math.sin(this.camYaw);
-        this.target.x -= (dx * cos + dy * sin) * panSpeed;
-        this.target.z -= (-dx * sin + dy * cos) * panSpeed;
-        this.updateCamera();
+        this.desiredTarget.x -= (dx * cos + dy * sin) * panSpeed;
+        this.desiredTarget.z -= (-dx * sin + dy * cos) * panSpeed;
+        this.clampDesiredTarget();
       } else if (e.pointerType === 'mouse') {
         this.updateHover(e.clientX, e.clientY);
       }
       this.lastPointer = { x: e.clientX, y: e.clientY };
-    });
+    };
 
-    const onPointerEnd = (e: PointerEvent) => {
+    this.onWindowPointerEndBound = (e: PointerEvent) => {
       const wasSingle = this.activePointers.size <= 1;
       this.activePointers.delete(e.pointerId);
       if (this.activePointers.size < 2) {
@@ -1703,7 +1466,7 @@ export class Scene3D {
       }
       if (wasSingle && this.isDragging && !this.dragMoved && e.target === dom) {
         const key = this.pickTile(e.clientX, e.clientY);
-        if (key) this.onTileClickCb(key);
+        if (key) this.onTileClickCb(key, e.pointerType || 'mouse');
       }
       if (this.activePointers.size === 0) {
         this.isDragging = false;
@@ -1711,26 +1474,45 @@ export class Scene3D {
       }
     };
 
-    window.addEventListener('pointerup', onPointerEnd);
-    window.addEventListener('pointercancel', onPointerEnd);
-
-    dom.addEventListener(
-      'wheel',
-      (e) => {
-        e.preventDefault();
-        this.camDist = Math.max(7.5, Math.min(34, this.camDist + e.deltaY * 0.015));
-        this.updateCamera();
-      },
-      { passive: false }
-    );
-
-    window.addEventListener('resize', () => {
+    this.onWindowResizeBound = () => {
       const w = this.container.clientWidth || window.innerWidth;
       const h = this.container.clientHeight || window.innerHeight;
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
-    });
+    };
+
+    this.onWindowKeyDownBound = (e: KeyboardEvent) => {
+      if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+        this.pressedKeys.add(e.code);
+      }
+    };
+    this.onWindowKeyUpBound = (e: KeyboardEvent) => {
+      this.pressedKeys.delete(e.code);
+    };
+    this.onWindowBlurBound = () => {
+      this.pressedKeys.clear();
+      this.isDragging = false;
+      this.isRotating = false;
+      this.activePointers.clear();
+    };
+
+    window.addEventListener('pointermove', this.onWindowPointerMoveBound);
+    window.addEventListener('pointerup', this.onWindowPointerEndBound);
+    window.addEventListener('pointercancel', this.onWindowPointerEndBound);
+    window.addEventListener('resize', this.onWindowResizeBound);
+    window.addEventListener('keydown', this.onWindowKeyDownBound);
+    window.addEventListener('keyup', this.onWindowKeyUpBound);
+    window.addEventListener('blur', this.onWindowBlurBound);
+
+    dom.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        this.desiredDist = Math.max(7.5, Math.min(34, this.desiredDist + e.deltaY * 0.015));
+      },
+      { passive: false }
+    );
   }
 
   private pickTile(clientX: number, clientY: number): string | null {
@@ -1757,21 +1539,59 @@ export class Scene3D {
     const dt = Math.min(0.05, this.clock.getDelta());
     const t = this.clock.elapsedTime;
 
-    for (const blade of this.spinningBlades) blade.rotation.z -= dt * 1.8;
+    // WASD / Arrow smooth camera panning
+    if (!this.isModalOpenFn() && this.pressedKeys.size > 0) {
+      let forward = 0;
+      let right = 0;
+      if (this.pressedKeys.has('KeyW') || this.pressedKeys.has('ArrowUp')) forward += 1;
+      if (this.pressedKeys.has('KeyS') || this.pressedKeys.has('ArrowDown')) forward -= 1;
+      if (this.pressedKeys.has('KeyD') || this.pressedKeys.has('ArrowRight')) right += 1;
+      if (this.pressedKeys.has('KeyA') || this.pressedKeys.has('ArrowLeft')) right -= 1;
+      if (forward !== 0 || right !== 0) {
+        const speed = this.camDist * 0.72 * dt;
+        const cos = Math.cos(this.camYaw);
+        const sin = Math.sin(this.camYaw);
+        this.desiredTarget.x += (right * cos - forward * sin) * speed;
+        this.desiredTarget.z += (-right * sin - forward * cos) * speed;
+        this.clampDesiredTarget();
+      }
+    }
 
-    // Live 3D Chibi & Guardian animations (breathing, weapon sway, flapping wings, orbiting auras!)
+    // Smooth camera exponential damping
+    const damp = 1 - Math.exp(-11 * dt);
+    const camMoved =
+      this.target.distanceToSquared(this.desiredTarget) > 0.00001 ||
+      Math.abs(this.camYaw - this.desiredYaw) > 0.0001 ||
+      Math.abs(this.camPitch - this.desiredPitch) > 0.0001 ||
+      Math.abs(this.camDist - this.desiredDist) > 0.0005;
+
+    if (camMoved) {
+      this.target.lerp(this.desiredTarget, damp);
+      this.camYaw += (this.desiredYaw - this.camYaw) * damp;
+      this.camPitch += (this.desiredPitch - this.camPitch) * damp;
+      this.camDist += (this.desiredDist - this.camDist) * damp;
+      this.updateCameraTransform();
+    }
+
+    // Per-tile prop animations (windmill blades, swaying trees, bobbing clams/ruins — zero orphans!)
+    for (const entry of this.tilePropAnims.values()) {
+      for (const blade of entry.blades) blade.rotation.z -= dt * 1.8;
+      for (const tr of entry.trees) tr.obj.rotation.z = Math.sin(t * 1.6 + tr.phase) * 0.045;
+      for (const hv of entry.hovers) {
+        hv.obj.position.y = hv.baseY + Math.sin(t * 2.2 + hv.phase) * hv.amp;
+        hv.obj.rotation.y += dt * 1.1;
+      }
+    }
+
+    // Live 3D Chibi & Guardian animations
     for (const ua of this.unitAnims) {
       if (ua.wingL && ua.wingR) {
         const flap = Math.sin(t * 5.2 + ua.phase) * 0.42;
         ua.wingL.rotation.z = 0.2 + flap;
         ua.wingR.rotation.z = -0.2 - flap;
       }
-      if (ua.orbitGroup) {
-        ua.orbitGroup.rotation.y += dt * 1.9;
-      }
-      if (ua.swayArm) {
-        ua.swayArm.rotation.x = Math.sin(t * 2.4 + ua.phase) * 0.1;
-      }
+      if (ua.orbitGroup) ua.orbitGroup.rotation.y += dt * 1.9;
+      if (ua.swayArm) ua.swayArm.rotation.x = Math.sin(t * 2.4 + ua.phase) * 0.1;
       if (ua.bobTarget && ua.bobAmp) {
         const baseY = ua.bobTarget.userData.baseY ?? ua.bobTarget.position.y;
         ua.bobTarget.userData.baseY = baseY;
@@ -1779,16 +1599,16 @@ export class Scene3D {
       }
     }
 
-    // Gentle tree breeze sway
-    for (const tr of this.swayingTrees) {
-      tr.obj.rotation.z = Math.sin(t * 1.6 + tr.phase) * 0.045;
-    }
-
-    // Animated white coastal shoreline foam lapping
+    // Animated white coastal shoreline foam
     for (const f of this.foamRings) {
       const pulse = 0.98 + Math.sin(t * 2.1 + f.phase) * 0.055;
       f.mesh.scale.setScalar(pulse);
       (f.mesh.material as THREE.MeshBasicMaterial).opacity = 0.35 + Math.sin(t * 2.1 + f.phase) * 0.2;
+    }
+
+    // Fog clouds gentle drift
+    for (const fh of this.fogHovers.values()) {
+      fh.obj.position.y = fh.baseY + Math.sin(t * 1.4 + fh.phase) * fh.amp;
     }
 
     // Circling overhead seabirds
@@ -1805,29 +1625,21 @@ export class Scene3D {
       b.wingR.rotation.z = -flap;
     }
 
-    // Floating warm sunlit motes
+    // Floating sunlit motes
     for (const m of this.ambientMotes) {
       m.mesh.position.x = m.baseX + Math.sin(t * 0.6 + m.phase) * 0.6;
       m.mesh.position.y = m.baseY + Math.sin(t * 1.1 + m.phase * 1.3) * 0.35;
       m.mesh.position.z = m.baseZ + Math.cos(t * 0.5 + m.phase) * 0.6;
     }
 
-    for (const item of this.hoveringObjects) {
-      if (item.obj.parent === this.fogGroup) {
-        const baseY = item.obj.userData.baseY ?? item.obj.position.y;
-        item.obj.userData.baseY = baseY;
-        item.obj.position.y = baseY + Math.sin(t * 1.4 + item.phase) * item.amp;
-      } else if (item.obj.parent === this.unitGroup) {
-        const baseY = item.obj.userData.baseY ?? item.obj.position.y;
-        item.obj.userData.baseY = baseY;
-        item.obj.position.y = baseY + Math.sin(t * 2.5 + item.phase) * item.amp;
-      } else {
-        item.obj.position.y = item.baseY + Math.sin(t * 2.2 + item.phase) * item.amp;
-        item.obj.rotation.y += dt * 1.1;
-      }
+    // Subtle rippling ocean waves on vertices
+    const wPos = this.waterPlane.geometry.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < wPos.count; i++) {
+      const vx = wPos.getX(i);
+      const vz = wPos.getZ(i);
+      wPos.setY(i, this.waterBaseY[i] + Math.sin(vx * 0.18 + t * 1.4) * 0.06 + Math.cos(vz * 0.22 + t * 1.1) * 0.05);
     }
-
-    this.waterPlane.position.y = -0.25 + Math.sin(t * 1.2) * 0.025;
+    wPos.needsUpdate = true;
 
     // Move animations
     for (let i = this.moveAnims.length - 1; i >= 0; i--) {
@@ -1856,7 +1668,7 @@ export class Scene3D {
       if (p >= 1) this.lungeAnims.splice(i, 1);
     }
 
-    // Arcing 3D projectiles
+    // Arcing 3D projectiles (cleanly disposed when done!)
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const pr = this.projectiles[i];
       pr.t += dt;
@@ -1866,11 +1678,12 @@ export class Scene3D {
       pr.mesh.rotation.x += dt * 8;
       if (p >= 1) {
         this.fxGroup.remove(pr.mesh);
+        disposeObject3D(pr.mesh);
         this.projectiles.splice(i, 1);
       }
     }
 
-    // Expanding shockwave / aura rings
+    // Expanding shockwave / aura rings (cleanly disposed when done!)
     for (let i = this.ringWaves.length - 1; i >= 0; i--) {
       const rw = this.ringWaves[i];
       rw.age += dt;
@@ -1879,6 +1692,7 @@ export class Scene3D {
       (rw.mesh.material as THREE.MeshBasicMaterial).opacity = 0.9 * (1 - p);
       if (p >= 1) {
         this.fxGroup.remove(rw.mesh);
+        disposeObject3D(rw.mesh);
         this.ringWaves.splice(i, 1);
       }
     }
@@ -1914,12 +1728,24 @@ export class Scene3D {
     this.updateLabels();
   };
 
-  private clearGroup(group: THREE.Group): void {
-    while (group.children.length > 0) group.remove(group.children[0]);
-  }
-
   dispose(): void {
     cancelAnimationFrame(this.animFrameId);
+    window.removeEventListener('pointermove', this.onWindowPointerMoveBound);
+    window.removeEventListener('pointerup', this.onWindowPointerEndBound);
+    window.removeEventListener('pointercancel', this.onWindowPointerEndBound);
+    window.removeEventListener('resize', this.onWindowResizeBound);
+    window.removeEventListener('keydown', this.onWindowKeyDownBound);
+    window.removeEventListener('keyup', this.onWindowKeyUpBound);
+    window.removeEventListener('blur', this.onWindowBlurBound);
+    disposeGroupChildren(this.worldGroup);
+    this.hexGeo.dispose();
+    this.ringGeo.dispose();
+    this.shroudHexGeo.dispose();
+    this.foamGeo.dispose();
+    this.particleGeo.dispose();
+    this.roadHubGeo.dispose();
+    this.waterPlane.geometry.dispose();
+    (this.waterPlane.material as THREE.Material).dispose();
     this.renderer.dispose();
   }
 }

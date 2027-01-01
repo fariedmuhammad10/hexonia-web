@@ -18,13 +18,22 @@ export interface BuiltUnitMesh {
 }
 
 const materialCache = new Map<string, THREE.MeshStandardMaterial>();
+const sharedShadowDiscMat = new THREE.MeshBasicMaterial({
+  color: '#0f172a',
+  transparent: true,
+  opacity: 0.24,
+  depthWrite: false,
+});
+sharedShadowDiscMat.userData.shared = true;
+const sharedGlintMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
+sharedGlintMat.userData.shared = true;
 
 /** Smooth toy-like Hexonia diorama material (cached so WebGL never stalls recompiling!) */
 function clayMat(
   color: string,
-  opts: { rough?: number; metal?: number; emissive?: string; emissiveInt?: number; flat?: boolean } = {}
+  opts: { rough?: number; metal?: number; emissive?: string; emissiveInt?: number; flat?: boolean; doubleSide?: boolean } = {}
 ): THREE.MeshStandardMaterial {
-  const key = `${color}|${opts.rough ?? 0.46}|${opts.metal ?? 0.08}|${opts.emissive ?? ''}|${opts.emissiveInt ?? 0}|${opts.flat ?? false}`;
+  const key = `${color}|${opts.rough ?? 0.46}|${opts.metal ?? 0.08}|${opts.emissive ?? ''}|${opts.emissiveInt ?? 0}|${opts.flat ?? false}|${opts.doubleSide ?? false}`;
   const cached = materialCache.get(key);
   if (cached) return cached;
   const m = new THREE.MeshStandardMaterial({
@@ -32,19 +41,18 @@ function clayMat(
     flatShading: opts.flat ?? false,
     roughness: opts.rough ?? 0.46,
     metalness: opts.metal ?? 0.08,
+    side: opts.doubleSide ? THREE.DoubleSide : THREE.FrontSide,
     emissive: opts.emissive ? new THREE.Color(opts.emissive) : undefined,
     emissiveIntensity: opts.emissiveInt ?? 0,
   });
+  m.userData.shared = true;
   materialCache.set(key, m);
   return m;
 }
 
 /** Soft dark contact shadow disc so every character feels grounded like a tabletop miniature */
 function addShadowDisc(parent: THREE.Group, radius = 0.32): void {
-  const disc = new THREE.Mesh(
-    new THREE.CircleGeometry(radius, 18),
-    new THREE.MeshBasicMaterial({ color: '#0f172a', transparent: true, opacity: 0.24, depthWrite: false })
-  );
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(radius, 18), sharedShadowDiscMat);
   disc.rotation.x = -Math.PI / 2;
   disc.position.y = 0.015;
   parent.add(disc);
@@ -80,7 +88,7 @@ function createHexoniaFigurine(
   const skinMat = clayMat(opts.skinColor ?? (tribeId === 'arabis' ? '#dfa774' : '#fbd7b7'), { rough: 0.58 });
   const cheekMat = clayMat('#f48fb1', { rough: 0.65 });
   const eyeMat = clayMat('#111827', { rough: 0.12, metal: 0.2 });
-  const glintMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
+  const glintMat = sharedGlintMat;
   const steelMat = clayMat('#dce4ee', { metal: 0.58, rough: 0.26 });
 
   addShadowDisc(root, 0.31);

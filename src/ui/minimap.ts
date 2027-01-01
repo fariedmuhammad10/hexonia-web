@@ -12,6 +12,10 @@ export class Minimap {
   private isPointerDown = false;
   private onJump: (worldX: number, worldZ: number) => void;
 
+  private onPointerDownBound: (e: PointerEvent) => void;
+  private onPointerMoveBound: (e: PointerEvent) => void;
+  private onPointerUpBound: () => void;
+
   constructor(canvas: HTMLCanvasElement, onJump: (worldX: number, worldZ: number) => void) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d')!;
@@ -19,23 +23,39 @@ export class Minimap {
 
     const handlePointer = (e: PointerEvent) => {
       const rect = this.canvas.getBoundingClientRect();
-      const mx = e.clientX - rect.left;
-      const my = e.clientY - rect.top;
+      if (rect.width <= 0 || rect.height <= 0) return;
+      // Scale CSS pixels to internal canvas resolution (fixes mobile 104px vs 164px offset!)
+      const scaleX = this.canvas.width / rect.width;
+      const scaleY = this.canvas.height / rect.height;
+      const mx = (e.clientX - rect.left) * scaleX;
+      const my = (e.clientY - rect.top) * scaleY;
       const wx = (mx - this.canvas.width / 2) / this.scale;
       const wz = (my - this.canvas.height / 2) / this.scale;
       this.onJump(wx, wz);
     };
 
-    this.canvas.addEventListener('pointerdown', (e) => {
+    this.onPointerDownBound = (e: PointerEvent) => {
       this.isPointerDown = true;
       handlePointer(e);
-    });
-    window.addEventListener('pointermove', (e) => {
+    };
+    this.onPointerMoveBound = (e: PointerEvent) => {
       if (this.isPointerDown) handlePointer(e);
-    });
-    window.addEventListener('pointerup', () => {
+    };
+    this.onPointerUpBound = () => {
       this.isPointerDown = false;
-    });
+    };
+
+    this.canvas.addEventListener('pointerdown', this.onPointerDownBound);
+    window.addEventListener('pointermove', this.onPointerMoveBound);
+    window.addEventListener('pointerup', this.onPointerUpBound);
+    window.addEventListener('pointercancel', this.onPointerUpBound);
+  }
+
+  dispose(): void {
+    this.canvas.removeEventListener('pointerdown', this.onPointerDownBound);
+    window.removeEventListener('pointermove', this.onPointerMoveBound);
+    window.removeEventListener('pointerup', this.onPointerUpBound);
+    window.removeEventListener('pointercancel', this.onPointerUpBound);
   }
 
   setEngine(engine: GameEngine): void {
@@ -64,6 +84,7 @@ export class Minimap {
     ctx.fillRect(0, 0, w, h);
 
     const explored = this.engine.humanPlayer.explored;
+    const visible = this.engine.getVisibleTiles(this.engine.humanTribe);
     const hexR = Math.max(2.6, HEX_SIZE * this.scale * 0.98);
 
     // Draw hexes
@@ -73,7 +94,7 @@ export class Minimap {
       const sy = cy + p.z * this.scale;
 
       if (!explored.has(tile.key)) {
-        ctx.fillStyle = 'rgba(226, 232, 240, 0.25)';
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.22)';
       } else if (tile.terrain === 'ocean') {
         ctx.fillStyle = '#156594';
       } else if (tile.terrain === 'water') {
@@ -92,6 +113,14 @@ export class Minimap {
       ctx.beginPath();
       ctx.arc(sx, sy, hexR, 0, Math.PI * 2);
       ctx.fill();
+
+      // Subtle shroud overlay for explored-but-not-currently-visible tiles
+      if (explored.has(tile.key) && !visible.has(tile.key)) {
+        ctx.fillStyle = 'rgba(8, 22, 38, 0.36)';
+        ctx.beginPath();
+        ctx.arc(sx, sy, hexR, 0, Math.PI * 2);
+        ctx.fill();
+      }
 
       if (tile.hasRoad && explored.has(tile.key)) {
         ctx.fillStyle = '#e7d5b8';
@@ -113,9 +142,9 @@ export class Minimap {
       ctx.strokeRect(sx - sz, sy - sz, sz * 2, sz * 2);
     }
 
-    // Draw Units
+    // Draw Units (respects 2-layer Active Vision + Assassin Stealth!)
     for (const unit of this.engine.units.values()) {
-      if (!explored.has(unit.tileKey)) continue;
+      if (!this.engine.isUnitVisibleTo(unit, this.engine.humanTribe, visible)) continue;
       const p = hexToWorld(unit.q, unit.r);
       const sx = cx + p.x * this.scale;
       const sy = cy + p.z * this.scale;

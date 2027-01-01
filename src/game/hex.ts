@@ -70,7 +70,7 @@ export function hexRound(qf: number, rf: number): AxialCoord {
   } else if (rDiff > sDiff) {
     r = -q - s;
   }
-  return { q, r };
+  return { q: q === 0 ? 0 : q, r: r === 0 ? 0 : r };
 }
 
 /** Returns direction index (0..5) from adjacent `from` -> `to`, or -1 if not adjacent */

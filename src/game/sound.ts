@@ -1,5 +1,7 @@
 import { TribeId } from './types';
 
+const AUDIO_PREFS_KEY = 'hexonia_reborn_audio_prefs_v1';
+
 interface TribeMusicTheme {
   scale: number[]; // Hz
   bass: number[];
@@ -51,12 +53,41 @@ class SoundEngine {
   private currentTribe: TribeId = 'frelia';
   private musicTimer: number | null = null;
   private step = 0;
-  private oceanNode: AudioNode | null = null;
-  private oceanGain: GainNode | null = null;
+  private oceanNode: AudioBufferSourceNode | null = null;
+  private oceanMasterGain: GainNode | null = null;
+
+  constructor() {
+    this.loadPrefs();
+  }
+
+  private loadPrefs(): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      const raw = localStorage.getItem(AUDIO_PREFS_KEY);
+      if (!raw) return;
+      const prefs = JSON.parse(raw) as { muted?: boolean; musicMuted?: boolean };
+      this.muted = Boolean(prefs.muted);
+      this.musicMuted = Boolean(prefs.musicMuted);
+    } catch {
+      // ignore invalid storage
+    }
+  }
+
+  private savePrefs(): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(AUDIO_PREFS_KEY, JSON.stringify({ muted: this.muted, musicMuted: this.musicMuted }));
+    } catch {
+      // ignore quota errors
+    }
+  }
 
   private ensureCtx(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
     }
@@ -74,8 +105,15 @@ class SoundEngine {
     }
   }
 
+  toggleMute(): boolean {
+    this.muted = !this.muted;
+    this.savePrefs();
+    return this.muted;
+  }
+
   toggleMusic(): boolean {
     this.musicMuted = !this.musicMuted;
+    this.savePrefs();
     if (this.musicMuted) {
       this.stopMusicLoop();
     } else {
@@ -86,7 +124,6 @@ class SoundEngine {
 
   private startOceanAmbience(ctx: AudioContext): void {
     if (this.oceanNode) return;
-    // Soft filtered pink-ish noise gently swelling like distant ocean surf
     const bufferSize = ctx.sampleRate * 3;
     const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
     const data = buffer.getChannelData(0);
@@ -106,25 +143,29 @@ class SoundEngine {
     filter.type = 'lowpass';
     filter.frequency.value = 340;
 
-    const gain = ctx.createGain();
-    gain.gain.value = 0.022;
+    // LFO modulates waveGain, while a separate masterGain cleanly silences to 0 when muted!
+    const waveGain = ctx.createGain();
+    waveGain.gain.value = 0.022;
 
-    // Gentle LFO wave swell every 7 seconds
     const lfo = ctx.createOscillator();
     const lfoGain = ctx.createGain();
     lfo.frequency.value = 0.14;
     lfoGain.gain.value = 0.012;
     lfo.connect(lfoGain);
-    lfoGain.connect(gain.gain);
+    lfoGain.connect(waveGain.gain);
+
+    const masterGain = ctx.createGain();
+    masterGain.gain.value = this.musicMuted ? 0 : 1;
 
     noise.connect(filter);
-    filter.connect(gain);
-    gain.connect(ctx.destination);
+    filter.connect(waveGain);
+    waveGain.connect(masterGain);
+    masterGain.connect(ctx.destination);
     noise.start();
     lfo.start();
 
     this.oceanNode = noise;
-    this.oceanGain = gain;
+    this.oceanMasterGain = masterGain;
   }
 
   private startMusicLoop(): void {
@@ -133,7 +174,9 @@ class SoundEngine {
     if (!ctx) return;
 
     this.startOceanAmbience(ctx);
-    if (this.oceanGain) this.oceanGain.gain.setTargetAtTime(0.022, ctx.currentTime, 0.3);
+    if (this.oceanMasterGain) {
+      this.oceanMasterGain.gain.setTargetAtTime(1, ctx.currentTime, 0.25);
+    }
 
     if (this.musicTimer !== null) {
       window.clearInterval(this.musicTimer);
@@ -149,22 +192,19 @@ class SoundEngine {
       const idx = this.step % pattern.length;
       const noteIdx = pattern[idx];
 
-      // Warm bass pad every 4 beats
       if (this.step % 4 === 0) {
         const bFreq = t.bass[Math.floor(this.step / 4) % t.bass.length];
         this.playWarmNote(bFreq, 1.85, 'sine', 0.042, 480);
       }
 
-      // Gentle plucked harp / oud / guzheng arpeggio
       if (noteIdx >= 0) {
         const freq = t.scale[noteIdx % t.scale.length];
         this.playWarmNote(freq, 0.65, t.pluckWave, t.pluckWave === 'sawtooth' ? 0.022 : 0.036, 1400);
       }
 
-      // Occasional soft airy flute counter-melody
       if (this.step % 8 === 2 || this.step % 8 === 6) {
         const mIdx = (Math.floor(this.step / 2) + (this.step % 3)) % t.scale.length;
-        const mFreq = t.scale[mIdx] * (this.currentTribe === 'hann' ? 1 : 1);
+        const mFreq = t.scale[mIdx];
         this.playWarmNote(mFreq, 1.15, t.melodyWave, 0.028, 1200, 0.08);
       }
 
@@ -177,8 +217,8 @@ class SoundEngine {
       window.clearInterval(this.musicTimer);
       this.musicTimer = null;
     }
-    if (this.oceanGain && this.ctx) {
-      this.oceanGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.25);
+    if (this.oceanMasterGain && this.ctx) {
+      this.oceanMasterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.18);
     }
   }
 
@@ -232,6 +272,11 @@ class SoundEngine {
 
   click(): void {
     this.tone(560, 0.055, 'sine', 0.08);
+  }
+
+  undo(): void {
+    this.tone(420, 0.07, 'sine', 0.08);
+    this.tone(310, 0.09, 'sine', 0.07, 0.045);
   }
 
   move(): void {

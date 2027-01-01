@@ -1,24 +1,43 @@
 import { BUILDINGS, RESOURCE_INFO, TECH_BANDS, TECHS, TRAINABLE_UNITS, TRIBES, TRIBE_LIST, UNITS } from '../game/data';
 import { GameEngine } from '../game/engine';
 import { sound } from '../game/sound';
-import { BuildingType, CombatPreview, Difficulty, GameConfig, GameMode, MapSize, TechId, UnitTypeId } from '../game/types';
+import {
+  BuildingType,
+  CombatPreview,
+  Difficulty,
+  GameConfig,
+  GameMode,
+  MapSize,
+  MapType,
+  TechId,
+  TribeCount,
+  TribeId,
+  UnitTypeId,
+} from '../game/types';
 
 export interface HudCallbacks {
   onStartGame: (config: GameConfig) => void;
   onContinueSave: () => void;
+  onResumeActive: () => void;
   onEndTurn: () => void;
+  onSkipAiTurn: () => void;
   onCycleReadyUnit: () => void;
+  onUndoMove: () => void;
   onRotateCamera: (delta: number) => void;
   onHarvest: (tileKey: string) => void;
   onBuild: (tileKey: string, bType: BuildingType) => void;
+  onDestroyBuilding: (tileKey: string) => void;
   onBuildRoad: (tileKey: string) => void;
   onBuildWall: (cityId: string) => void;
   onTrain: (cityId: string, unitType: UnitTypeId) => void;
   onHealUnit: (unitId: string) => void;
   onCastHealAura: (unitId: string) => void;
+  onDisbandUnit: (unitId: string) => void;
   onResearch: (techId: TechId) => void;
   onApplyUpgrade: (cityId: string, optionId: string) => void;
   onSelectLayer: (layer: 'unit' | 'board') => void;
+  onConfirmAttack: () => void;
+  onCancelAttack: () => void;
 }
 
 export class HudController {
@@ -26,10 +45,14 @@ export class HudController {
   private engine: GameEngine | null = null;
   private selectedTileKey: string | null = null;
   private selectionLayer: 'unit' | 'board' = 'unit';
+  private pendingDisbandUnitId: string | null = null;
+  private pendingDemolishTileKey: string | null = null;
 
   private setupConfig: GameConfig = {
     playerTribe: 'frelia',
     mapSize: 'normal',
+    mapType: 'continents',
+    tribeCount: 4,
     difficulty: 'normal',
     mode: 'domination',
   };
@@ -46,14 +69,27 @@ export class HudController {
   private logPanel = document.getElementById('log-panel')!;
   private inspectorCard = document.getElementById('inspector-card')!;
   private combatTooltip = document.getElementById('combat-tooltip')!;
+  private attackConfirmBar = document.getElementById('attack-confirm-bar')!;
+  private aiTurnBanner = document.getElementById('ai-turn-banner')!;
+  private aiTurnText = document.getElementById('ai-turn-text')!;
   private toastContainer = document.getElementById('toast-container')!;
   private continueBtn = document.getElementById('btn-continue-save')!;
+  private resumeActiveBtn = document.getElementById('btn-resume-active')!;
+  private toolsGroup = document.getElementById('hud-tools-group')!;
 
   constructor(callbacks: HudCallbacks) {
     this.callbacks = callbacks;
     this.initStartScreen();
     this.bindStaticButtons();
+    this.syncAudioButtons();
     this.refreshContinueButton();
+  }
+
+  private syncAudioButtons(): void {
+    const musicBtn = document.getElementById('btn-music') as HTMLButtonElement;
+    const muteBtn = document.getElementById('btn-mute') as HTMLButtonElement;
+    musicBtn.style.opacity = sound.musicMuted ? '0.45' : '1';
+    muteBtn.textContent = sound.muted ? '🔇' : '🔊';
   }
 
   refreshContinueButton(): void {
@@ -68,6 +104,43 @@ export class HudController {
     } else {
       this.continueBtn.classList.add('hidden');
     }
+  }
+
+  showStartMenu(canResumeActive: boolean): void {
+    this.refreshContinueButton();
+    if (canResumeActive) {
+      this.resumeActiveBtn.classList.remove('hidden');
+      this.continueBtn.classList.add('hidden');
+    } else {
+      this.resumeActiveBtn.classList.add('hidden');
+    }
+    this.startScreen.classList.remove('hidden');
+  }
+
+  hideStartMenu(): void {
+    this.startScreen.classList.add('hidden');
+  }
+
+  isStartScreenOpen(): boolean {
+    return !this.startScreen.classList.contains('hidden');
+  }
+
+  isTechDetailOpen(): boolean {
+    return !this.techDetailOverlay.classList.contains('hidden');
+  }
+
+  closeTechDetail(): void {
+    this.techDetailOverlay.classList.add('hidden');
+  }
+
+  setAiTurnBanner(tribeId: TribeId | null): void {
+    if (!tribeId) {
+      this.aiTurnBanner.classList.add('hidden');
+      return;
+    }
+    const t = TRIBES[tribeId];
+    this.aiTurnText.innerHTML = `<span class="lb-dot" style="background:${t.colors.primary}"></span>⚔️ ${t.name}'s Turn...`;
+    this.aiTurnBanner.classList.remove('hidden');
   }
 
   private initStartScreen(): void {
@@ -104,7 +177,7 @@ export class HudController {
     }
 
     document.querySelectorAll<HTMLElement>('.seg-group').forEach((group) => {
-      const setting = group.dataset.setting as 'mapSize' | 'difficulty' | 'mode';
+      const setting = group.dataset.setting as 'mapSize' | 'mapType' | 'tribeCount' | 'difficulty' | 'mode';
       group.querySelectorAll<HTMLButtonElement>('button').forEach((btn) => {
         btn.addEventListener('click', () => {
           sound.click();
@@ -112,10 +185,18 @@ export class HudController {
           btn.classList.add('active');
           const val = btn.dataset.val!;
           if (setting === 'mapSize') this.setupConfig.mapSize = val as MapSize;
+          if (setting === 'mapType') this.setupConfig.mapType = val as MapType;
+          if (setting === 'tribeCount') this.setupConfig.tribeCount = Number(val) as TribeCount;
           if (setting === 'difficulty') this.setupConfig.difficulty = val as Difficulty;
           if (setting === 'mode') this.setupConfig.mode = val as GameMode;
         });
       });
+    });
+
+    this.resumeActiveBtn.addEventListener('click', () => {
+      sound.click();
+      this.hideStartMenu();
+      this.callbacks.onResumeActive();
     });
 
     this.continueBtn.addEventListener('click', () => {
@@ -133,8 +214,7 @@ export class HudController {
     document.getElementById('btn-play-again')!.addEventListener('click', () => {
       sound.click();
       this.gameoverModal.classList.add('hidden');
-      this.refreshContinueButton();
-      this.startScreen.classList.remove('hidden');
+      this.showStartMenu(false);
     });
   }
 
@@ -149,9 +229,20 @@ export class HudController {
     document.getElementById('btn-end-turn')!.addEventListener('click', () => {
       this.callbacks.onEndTurn();
     });
+    document.getElementById('btn-skip-ai')!.addEventListener('click', () => {
+      sound.click();
+      this.callbacks.onSkipAiTurn();
+    });
     document.getElementById('btn-next-unit')!.addEventListener('click', () => {
       sound.click();
       this.callbacks.onCycleReadyUnit();
+    });
+    document.getElementById('btn-undo')!.addEventListener('click', () => {
+      this.callbacks.onUndoMove();
+    });
+    document.getElementById('btn-mobile-tools')!.addEventListener('click', () => {
+      sound.click();
+      this.toolsGroup.classList.toggle('open');
     });
     document.getElementById('btn-rot-l')!.addEventListener('click', () => {
       this.callbacks.onRotateCamera(-Math.PI / 6);
@@ -161,11 +252,25 @@ export class HudController {
     });
     document.getElementById('btn-tech')!.addEventListener('click', () => {
       sound.click();
+      this.toolsGroup.classList.remove('open');
       this.toggleTechModal(true);
     });
     document.getElementById('btn-close-tech')!.addEventListener('click', () => {
       sound.click();
       this.toggleTechModal(false);
+    });
+    // Backdrop clicks close detail card / tech modal cleanly
+    this.techDetailOverlay.addEventListener('click', (e) => {
+      if (e.target === this.techDetailOverlay) {
+        sound.click();
+        this.closeTechDetail();
+      }
+    });
+    this.techModal.addEventListener('click', (e) => {
+      if (e.target === this.techModal) {
+        sound.click();
+        this.toggleTechModal(false);
+      }
     });
     document.getElementById('btn-leaderboard')!.addEventListener('click', () => {
       sound.click();
@@ -174,21 +279,22 @@ export class HudController {
     });
     document.getElementById('btn-log')!.addEventListener('click', () => {
       sound.click();
+      this.toolsGroup.classList.remove('open');
       this.logPanel.classList.toggle('hidden');
       this.renderLog();
     });
-    document.getElementById('btn-music')!.addEventListener('click', (e) => {
-      const muted = sound.toggleMusic();
-      (e.currentTarget as HTMLButtonElement).style.opacity = muted ? '0.45' : '1';
+    document.getElementById('btn-music')!.addEventListener('click', () => {
+      sound.toggleMusic();
+      this.syncAudioButtons();
     });
-    document.getElementById('btn-mute')!.addEventListener('click', (e) => {
-      sound.muted = !sound.muted;
-      (e.currentTarget as HTMLButtonElement).textContent = sound.muted ? '🔇' : '🔊';
+    document.getElementById('btn-mute')!.addEventListener('click', () => {
+      sound.toggleMute();
+      this.syncAudioButtons();
     });
     document.getElementById('btn-menu')!.addEventListener('click', () => {
       sound.click();
-      this.refreshContinueButton();
-      this.startScreen.classList.remove('hidden');
+      this.toolsGroup.classList.remove('open');
+      this.showStartMenu(Boolean(this.engine && !this.engine.gameOver));
     });
   }
 
@@ -216,10 +322,16 @@ export class HudController {
   bindEngine(engine: GameEngine): void {
     this.engine = engine;
     this.selectedTileKey = null;
+    this.pendingDisbandUnitId = null;
+    this.pendingDemolishTileKey = null;
     this.refresh();
   }
 
   setSelectedTile(tileKey: string | null, layer: 'unit' | 'board' = 'unit'): void {
+    if (this.selectedTileKey !== tileKey) {
+      this.pendingDisbandUnitId = null;
+      this.pendingDemolishTileKey = null;
+    }
     this.selectedTileKey = tileKey;
     this.selectionLayer = layer;
     this.renderInspector();
@@ -237,23 +349,20 @@ export class HudController {
     }, 2800);
   }
 
-  showCombatTooltip(preview: CombatPreview | null, targetName: string, clientX: number, clientY: number): void {
-    if (!preview) {
-      this.combatTooltip.classList.add('hidden');
-      return;
-    }
+  private buildCombatPreviewRows(preview: CombatPreview, targetName: string): string {
     const extras: string[] = [];
     if (preview.splashTargets.length > 0) extras.push(`💥 Splash +${preview.splashTargets.length}`);
     if (preview.pierceTargets.length > 0) extras.push(`🔱 Pierce +${preview.pierceTargets.length}`);
     if (preview.hellfireTargets.length > 0) extras.push(`🔥 Hellfire +${preview.hellfireTargets.length}`);
     if (preview.knockbackTo) extras.push(`🪨 Knockback`);
-    if (preview.knockbackCrush) extras.push(`🪨 Crush +6`);
+    if (preview.knockbackCrush) extras.push(`🪨 Crush +${preview.knockbackCrushDamage}`);
+    const totalDmg = preview.attackerDamage + preview.knockbackCrushDamage;
 
-    this.combatTooltip.innerHTML = `
+    return `
       <div class="ct-title">⚔️ Attack ${targetName}</div>
       <div class="ct-row">
         <span>Damage:</span>
-        <span class="${preview.willKill ? 'ct-lethal' : ''}">-${preview.attackerDamage} ${preview.willKill ? '💀 KILL!' : ''}</span>
+        <span class="${preview.willKill ? 'ct-lethal' : ''}">-${totalDmg}${preview.knockbackCrush ? ` (${preview.attackerDamage}+${preview.knockbackCrushDamage})` : ''} ${preview.willKill ? '💀 KILL!' : ''}</span>
       </div>
       <div class="ct-row">
         <span>Counter:</span>
@@ -262,12 +371,37 @@ export class HudController {
       ${preview.defenseMultiplier > 1 ? `<div class="ct-row"><span>Terrain Def:</span><span>${Math.round(preview.defenseMultiplier * 100)}%</span></div>` : ''}
       ${extras.length ? `<div style="margin-top:4px;color:#fde047;font-weight:700">${extras.join(' • ')}</div>` : ''}
     `;
+  }
+
+  showCombatTooltip(preview: CombatPreview | null, targetName: string, clientX: number, clientY: number): void {
+    if (!preview) {
+      this.combatTooltip.classList.add('hidden');
+      return;
+    }
+    this.combatTooltip.innerHTML = this.buildCombatPreviewRows(preview, targetName);
     this.combatTooltip.style.left = `${Math.min(window.innerWidth - 210, clientX + 16)}px`;
     this.combatTooltip.style.top = `${Math.max(12, clientY - 90)}px`;
     this.combatTooltip.classList.remove('hidden');
   }
 
-  refresh(): void {
+  showAttackConfirm(preview: CombatPreview | null, targetName: string): void {
+    if (!preview) {
+      this.attackConfirmBar.classList.add('hidden');
+      return;
+    }
+    this.attackConfirmBar.innerHTML = `
+      <div class="acb-info">${this.buildCombatPreviewRows(preview, targetName)}</div>
+      <div class="acb-actions">
+        <button id="btn-confirm-atk" class="btn-acb-go">⚔️ Attack</button>
+        <button id="btn-cancel-atk" class="btn-acb-cancel">✕</button>
+      </div>
+    `;
+    this.attackConfirmBar.classList.remove('hidden');
+    document.getElementById('btn-confirm-atk')!.addEventListener('click', () => this.callbacks.onConfirmAttack());
+    document.getElementById('btn-cancel-atk')!.addEventListener('click', () => this.callbacks.onCancelAttack());
+  }
+
+  refresh(isAiBusy = false): void {
     if (!this.engine) return;
     const hp = this.engine.humanPlayer;
     const tribe = TRIBES[this.engine.humanTribe];
@@ -283,10 +417,17 @@ export class HudController {
     document.getElementById('hud-income')!.textContent = `(+${this.engine.getIncome(this.engine.humanTribe)})`;
     document.getElementById('hud-score')!.textContent = String(hp.score);
 
+    const undoBtn = document.getElementById('btn-undo') as HTMLButtonElement;
+    undoBtn.disabled = isAiBusy || !this.engine.canUndoMove();
+
     const readyUnits = this.engine.getPlayerUnits(this.engine.humanTribe).filter((u) => this.engine!.canUnitAct(u));
-    const endBtn = document.getElementById('btn-end-turn')!;
+    const endBtn = document.getElementById('btn-end-turn') as HTMLButtonElement;
+    endBtn.disabled = isAiBusy;
     const readySub = document.getElementById('ready-count')!;
-    if (readyUnits.length === 0) {
+    if (isAiBusy) {
+      readySub.textContent = 'Enemy turn...';
+      endBtn.classList.remove('all-done');
+    } else if (readyUnits.length === 0) {
       readySub.textContent = 'All units acted';
       endBtn.classList.add('all-done');
     } else {
@@ -299,7 +440,9 @@ export class HudController {
     if (!this.leaderboardPanel.classList.contains('hidden')) this.renderLeaderboard();
     if (!this.logPanel.classList.contains('hidden')) this.renderLog();
 
-    this.checkPendingUpgradeModal();
+    if (!isAiBusy) {
+      this.checkPendingUpgradeModal();
+    }
     if (this.engine.gameOver) this.renderGameOver();
   }
 
@@ -316,7 +459,7 @@ export class HudController {
   private renderLeaderboard(): void {
     if (!this.engine) return;
     const rows = document.getElementById('leaderboard-rows')!;
-    const sorted = [...TRIBE_LIST].sort((a, b) => this.engine!.players[b].score - this.engine!.players[a].score);
+    const sorted = [...this.engine.activeTribes].sort((a, b) => this.engine!.players[b].score - this.engine!.players[a].score);
     rows.innerHTML = sorted
       .map((tid) => {
         const p = this.engine!.players[tid];
@@ -339,7 +482,7 @@ export class HudController {
     if (!this.engine || !this.selectedTileKey) {
       this.inspectorCard.innerHTML = `
         <div class="inspector-empty">
-          Click a unit, city, or tile to command your tribe. Drag to pan • Right-drag to rotate • Scroll to zoom • Press <strong>T</strong> for Tech Tree.
+          Click a unit, city, or tile to command your tribe. Drag/WASD to pan • Right-drag/Q/E to rotate • Scroll to zoom • <strong>T</strong> Tech • <strong>Z</strong> Undo.
         </div>
       `;
       return;
@@ -351,7 +494,9 @@ export class HudController {
       return;
     }
 
-    const unit = this.engine.getUnitAt(tile.key);
+    const visible = this.engine.getVisibleTiles(this.engine.humanTribe);
+    const rawUnit = this.engine.getUnitAt(tile.key);
+    const unit = rawUnit && this.engine.isUnitVisibleTo(rawUnit, this.engine.humanTribe, visible) ? rawUnit : undefined;
     const city = this.engine.getCityAt(tile.key);
 
     if (unit && this.selectionLayer === 'unit') {
@@ -378,6 +523,7 @@ export class HudController {
       !unit.justTrained &&
       def.abilities.includes('heal_aura') &&
       (healableAllies.length > 0 || unit.hp < unit.maxHp);
+    const disbandCheck = isMine ? this.engine.canDisbandUnit(this.engine.humanTribe, unit.id) : { ok: false, refund: 0 };
 
     const boardLabel = hasCityHere ? '🏰 City' : '⬡ Board';
     const tabsHtml = `<div class="insp-tabs">
@@ -402,6 +548,15 @@ export class HudController {
         </button>
       `);
     }
+    if (disbandCheck.ok) {
+      const armed = this.pendingDisbandUnitId === unit.id;
+      actions.push(`
+        <button class="action-card danger-card" id="btn-disband-unit">
+          <div class="ac-top"><span>${armed ? '⚠️ Confirm Disband' : '🗑️ Disband'}</span><span class="ac-cost">+${disbandCheck.refund}🪙</span></div>
+          <div class="ac-desc">${armed ? 'Click again to remove unit' : 'Free pop cap & refund gold'}</div>
+        </button>
+      `);
+    }
 
     this.inspectorCard.innerHTML = `
       <div class="insp-header">
@@ -419,6 +574,7 @@ export class HudController {
         <span class="chip">↩️ CTR ${stats.counter}</span>
         <span class="chip">👟 MV ${stats.move}</span>
         <span class="chip">🎯 RNG ${stats.range}</span>
+        <span class="chip">👁️ SGT ${stats.sight}</span>
         <span class="chip">💀 Kills ${unit.kills}/3</span>
         ${def.abilities.map((a) => `<span class="chip chip-ability">${a.replace('_', ' ')}</span>`).join('')}
       </div>
@@ -430,6 +586,16 @@ export class HudController {
     this.bindInspectorTabs();
     document.getElementById('btn-heal-unit')?.addEventListener('click', () => this.callbacks.onHealUnit(unit.id));
     document.getElementById('btn-heal-aura')?.addEventListener('click', () => this.callbacks.onCastHealAura(unit.id));
+    document.getElementById('btn-disband-unit')?.addEventListener('click', () => {
+      if (this.pendingDisbandUnitId !== unit.id) {
+        sound.click();
+        this.pendingDisbandUnitId = unit.id;
+        this.renderInspector();
+      } else {
+        this.pendingDisbandUnitId = null;
+        this.callbacks.onDisbandUnit(unit.id);
+      }
+    });
   }
 
   private renderCityInspector(city: NonNullable<ReturnType<GameEngine['getCityAt']>>, hasUnitHere: boolean): void {
@@ -509,7 +675,8 @@ export class HudController {
     const ownerCity = tile.ownerCityId ? this.engine.cities.get(tile.ownerCityId) : null;
     const isMyTerritory = ownerCity?.ownerId === this.engine.humanTribe;
     const terrainLabel = tile.terrain.charAt(0).toUpperCase() + tile.terrain.slice(1);
-    const defBonus = tile.terrain === 'mountain' ? '+40% Def' : tile.terrain === 'forest' ? '+20% Def' : 'Standard';
+    const defBonus = tile.terrain === 'mountain' ? '+40% Def • +1 Sight' : tile.terrain === 'forest' ? '+20% Def' : 'Standard';
+    const isVisible = this.engine.getVisibleTiles(this.engine.humanTribe).has(tileKey);
 
     const buttons: string[] = [];
 
@@ -524,7 +691,6 @@ export class HudController {
       `);
     }
 
-    // Build Road option on plain/forest!
     if ((tile.terrain === 'plain' || tile.terrain === 'forest') && !tile.hasRoad) {
       const roadCheck = this.engine.canBuildRoad(this.engine.humanTribe, tileKey);
       if (roadCheck.ok || roadCheck.reason === 'Need 3 Gold') {
@@ -552,10 +718,21 @@ export class HudController {
       }
     }
 
+    if (isMyTerritory && tile.building) {
+      const armed = this.pendingDemolishTileKey === tileKey;
+      buttons.push(`
+        <button class="action-card danger-card" id="btn-demolish">
+          <div class="ac-top"><span>${armed ? '⚠️ Confirm Clear' : '🔨 Clear Building'}</span><span class="ac-cost">Free</span></div>
+          <div class="ac-desc">${armed ? 'Click again to clear tile' : `Remove ${BUILDINGS[tile.building].name}`}</div>
+        </button>
+      `);
+    }
+
     const resBadge = tile.resource ? `<span class="chip">${RESOURCE_INFO[tile.resource].icon} ${RESOURCE_INFO[tile.resource].name}</span>` : '';
     const bldBadge = tile.building ? `<span class="chip" style="color:#4ade80">🏗️ ${BUILDINGS[tile.building].name}</span>` : '';
     const roadBadge = tile.hasRoad ? `<span class="chip" style="color:#e7d5b8">🛣️ Road</span>` : '';
-    const ruinBadge = tile.hasRuins ? `<span class="chip" style="color:#fde047">✨ Ancient Ruins (Move unit here!)</span>` : '';
+    const ruinBadge = tile.hasRuins ? `<span class="chip" style="color:#fde047">✨ Ancient Ruins</span>` : '';
+    const fogBadge = !isVisible ? `<span class="chip" style="color:#94a3b8">🌫️ Shrouded (No Sight)</span>` : '';
 
     const tabsHtml = hasUnitHere
       ? `<div class="insp-tabs">
@@ -573,7 +750,7 @@ export class HudController {
         </div>
         ${tabsHtml}
       </div>
-      <div class="stat-chips">${resBadge}${bldBadge}${roadBadge}${ruinBadge}</div>
+      <div class="stat-chips">${resBadge}${bldBadge}${roadBadge}${ruinBadge}${fogBadge}</div>
       ${
         buttons.length > 0
           ? `<div class="action-strip">${buttons.join('')}</div>`
@@ -590,6 +767,16 @@ export class HudController {
     this.bindInspectorTabs();
     document.getElementById('btn-harvest')?.addEventListener('click', () => this.callbacks.onHarvest(tileKey));
     document.getElementById('btn-road')?.addEventListener('click', () => this.callbacks.onBuildRoad(tileKey));
+    document.getElementById('btn-demolish')?.addEventListener('click', () => {
+      if (this.pendingDemolishTileKey !== tileKey) {
+        sound.click();
+        this.pendingDemolishTileKey = tileKey;
+        this.renderInspector();
+      } else {
+        this.pendingDemolishTileKey = null;
+        this.callbacks.onDestroyBuilding(tileKey);
+      }
+    });
     this.inspectorCard.querySelectorAll<HTMLButtonElement>('.build-btn').forEach((btn) => {
       btn.addEventListener('click', () => this.callbacks.onBuild(tileKey, btn.dataset.building as BuildingType));
     });
@@ -615,7 +802,6 @@ export class HudController {
     const grid = document.getElementById('tech-tree-grid')!;
     grid.innerHTML = '';
 
-    // Exact 1 -> 2 -> 2 -> 1 Hexonia diamond node coordinates inside 480x224 viewBox
     const coords = {
       root: { x: 64, y: 112 },
       u1: { x: 182, y: 54 },
@@ -632,24 +818,17 @@ export class HudController {
       const lineColor = (from: TechId, to: TechId) =>
         p.techs.has(from) && p.techs.has(to) ? '#38bdf8' : p.techs.has(from) ? '#648599' : '#334b57';
 
-      // SVG fork/merge connector lines behind the hexagonal nodes
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       svg.setAttribute('class', 'research-lines');
       svg.setAttribute('viewBox', '0 0 480 224');
       svg.setAttribute('preserveAspectRatio', 'none');
 
       const paths: Array<{ d: string; color: string }> = [
-        // Root -> Upper 1
         { d: `M ${coords.root.x} ${coords.root.y} L 118 112 L 138 ${coords.u1.y} L ${coords.u1.x} ${coords.u1.y}`, color: lineColor(band.root, band.upper[0]) },
-        // Root -> Lower 1
         { d: `M ${coords.root.x} ${coords.root.y} L 118 112 L 138 ${coords.l1.y} L ${coords.l1.x} ${coords.l1.y}`, color: lineColor(band.root, band.lower[0]) },
-        // Upper 1 -> Upper 2
         { d: `M ${coords.u1.x} ${coords.u1.y} L ${coords.u2.x} ${coords.u2.y}`, color: lineColor(band.upper[0], band.upper[1]) },
-        // Lower 1 -> Lower 2
         { d: `M ${coords.l1.x} ${coords.l1.y} L ${coords.l2.x} ${coords.l2.y}`, color: lineColor(band.lower[0], band.lower[1]) },
-        // Upper 2 -> Mastery
         { d: `M ${coords.u2.x} ${coords.u2.y} L 346 ${coords.u2.y} L 366 112 L ${coords.mastery.x} ${coords.mastery.y}`, color: lineColor(band.upper[1], band.mastery) },
-        // Lower 2 -> Mastery
         { d: `M ${coords.l2.x} ${coords.l2.y} L 346 ${coords.l2.y} L 366 112 L ${coords.mastery.x} ${coords.mastery.y}`, color: lineColor(band.lower[1], band.mastery) },
       ];
 
@@ -688,7 +867,6 @@ export class HudController {
         btn.style.top = `${(item.y / 224) * 100}%`;
 
         if (!owned && prereqMet) {
-          // Iconic Hexonia gold-bordered hex with golden ribbon banner!
           btn.innerHTML = `
             <div class="hex-border">
               <div class="hex-inner"><span class="hex-icon">${tech.icon}</span></div>
@@ -820,7 +998,7 @@ export class HudController {
       : `${this.engine.winner ? TRIBES[this.engine.winner].name : 'Rivals'} claimed the realm.`;
 
     const standings = document.getElementById('gameover-standings')!;
-    const sorted = [...TRIBE_LIST].sort((a, b) => this.engine!.players[b].score - this.engine!.players[a].score);
+    const sorted = [...this.engine.activeTribes].sort((a, b) => this.engine!.players[b].score - this.engine!.players[a].score);
     standings.innerHTML = sorted
       .map((tid, idx) => {
         const p = this.engine!.players[tid];

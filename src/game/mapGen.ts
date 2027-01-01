@@ -1,12 +1,13 @@
 import { TRIBES, TRIBE_LIST } from './data';
 import { hexDist, hexInRange, hexKey, hexNeighbors } from './hex';
-import { AxialCoord, City, MapSize, ResourceType, TerrainType, Tile, TribeId } from './types';
+import { AxialCoord, City, MapSize, MapType, ResourceType, TerrainType, Tile, TribeId } from './types';
 
 export interface GeneratedMap {
   radius: number;
   tiles: Map<string, Tile>;
   cities: Map<string, City>;
-  capitalKeys: Record<TribeId, string>;
+  capitalKeys: Partial<Record<TribeId, string>>;
+  activeTribes: TribeId[];
 }
 
 function hash2d(q: number, r: number, seed: number): number {
@@ -31,92 +32,133 @@ function smoothNoise(q: number, r: number, seed: number, scale: number): number 
   return a * (1 - ux) * (1 - uy) + b * ux * (1 - uy) + c * (1 - ux) * uy + d * ux * uy;
 }
 
-export function generateMap(mapSize: MapSize, seed = Math.floor(Math.random() * 1_000_000)): GeneratedMap {
+export function generateMap(
+  mapSize: MapSize,
+  seed = Math.floor(Math.random() * 1_000_000),
+  mapType: MapType = 'continents',
+  activeTribes: TribeId[] = TRIBE_LIST
+): GeneratedMap {
   const radius = mapSize === 'small' ? 6 : mapSize === 'normal' ? 8 : 10;
-  let rngState = seed || 421337;
+  let rngState = (seed || 421337) >>> 0;
   const rand = () => {
     rngState = (rngState * 1664525 + 1013904223) >>> 0;
     return rngState / 4294967296;
   };
 
-  // Pick 4 well-separated capital coordinates around the map
+  const tribes = activeTribes.length >= 2 ? [...activeTribes] : [...TRIBE_LIST];
+  const shuffledTribes = [...tribes].sort(() => rand() - 0.5);
+  const tribeCount = shuffledTribes.length;
+
+  // Pick well-separated capital coordinates with relaxing min-distance (never overlaps!)
   const capDist = Math.max(3, Math.round(radius * 0.62));
   const baseAngle = rand() * Math.PI * 2;
-  const shuffledTribes = [...TRIBE_LIST].sort(() => rand() - 0.5);
 
-  const capitalCoords: Record<TribeId, AxialCoord> = {} as Record<TribeId, AxialCoord>;
-  const capitalKeys: Record<TribeId, string> = {} as Record<TribeId, string>;
+  const capitalCoords: Partial<Record<TribeId, AxialCoord>> = {};
+  const capitalKeys: Partial<Record<TribeId, string>> = {};
+  const usedCapitalKeys = new Set<string>();
 
   const allCoords = hexInRange({ q: 0, r: 0 }, radius);
 
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < tribeCount; i++) {
     const tribe = shuffledTribes[i];
-    const angle = baseAngle + (i * Math.PI) / 2;
+    const angle = baseAngle + (i * Math.PI * 2) / tribeCount;
     const targetQ = Math.round(Math.cos(angle) * capDist);
     const targetR = Math.round(Math.sin(angle) * capDist * 0.85 - targetQ * 0.35);
 
-    // Snap to closest valid tile inside radius - 1
-    let best = allCoords[0];
-    let bestScore = Infinity;
-    for (const c of allCoords) {
-      const distCenter = hexDist(c, { q: 0, r: 0 });
-      if (distCenter > radius - 1 || distCenter < Math.max(2, capDist - 2)) continue;
-      // Stay far from already-placed capitals
-      let tooClose = false;
-      for (let j = 0; j < i; j++) {
-        if (hexDist(c, capitalCoords[shuffledTribes[j]]) < Math.max(5, radius - 1)) {
-          tooClose = true;
-          break;
+    let chosen: AxialCoord | null = null;
+    for (let minCapSep = Math.max(5, radius - 1); minCapSep >= 2 && !chosen; minCapSep--) {
+      let bestScore = Infinity;
+      for (const c of allCoords) {
+        const key = hexKey(c.q, c.r);
+        if (usedCapitalKeys.has(key)) continue;
+        const distCenter = hexDist(c, { q: 0, r: 0 });
+        if (distCenter > radius - 1 || distCenter < Math.max(2, capDist - 2)) continue;
+
+        let tooClose = false;
+        for (let j = 0; j < i; j++) {
+          const prev = capitalCoords[shuffledTribes[j]]!;
+          if (hexDist(c, prev) < minCapSep) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (tooClose) continue;
+        const d = Math.hypot(c.q - targetQ, c.r - targetR);
+        if (d < bestScore) {
+          bestScore = d;
+          chosen = c;
         }
       }
-      if (tooClose) continue;
-      const d = Math.hypot(c.q - targetQ, c.r - targetR);
-      if (d < bestScore) {
-        bestScore = d;
-        best = c;
-      }
     }
-    capitalCoords[tribe] = best;
-    capitalKeys[tribe] = hexKey(best.q, best.r);
+
+    // Absolute fallback: furthest unused tile inside radius - 1
+    if (!chosen) {
+      let bestFallback = allCoords[0];
+      let bestMinDist = -1;
+      for (const c of allCoords) {
+        const k = hexKey(c.q, c.r);
+        if (usedCapitalKeys.has(k) || hexDist(c, { q: 0, r: 0 }) > radius - 1) continue;
+        let minD = Infinity;
+        for (let j = 0; j < i; j++) {
+          minD = Math.min(minD, hexDist(c, capitalCoords[shuffledTribes[j]]!));
+        }
+        if (minD > bestMinDist) {
+          bestMinDist = minD;
+          bestFallback = c;
+        }
+      }
+      chosen = bestFallback;
+    }
+
+    const chosenKey = hexKey(chosen.q, chosen.r);
+    capitalCoords[tribe] = chosen;
+    capitalKeys[tribe] = chosenKey;
+    usedCapitalKeys.add(chosenKey);
   }
 
-  // Generate base elevation & terrain
+  // Elevation tuning per mapType
+  const elevationBias = mapType === 'pangaea' ? 0.14 : mapType === 'archipelago' ? -0.13 : 0;
+  const edgePenalty = mapType === 'pangaea' ? 0.1 : mapType === 'archipelago' ? 0.22 : 0.16;
+  const centerBoost = mapType === 'pangaea' ? 0.18 : mapType === 'archipelago' ? 0.02 : 0.12;
+
   const tiles = new Map<string, Tile>();
   for (const c of allCoords) {
     const key = hexKey(c.q, c.r);
-    const n1 = smoothNoise(c.q, c.r, seed, 0.32);
+    const n1 = smoothNoise(c.q, c.r, seed, mapType === 'archipelago' ? 0.42 : 0.32);
     const n2 = smoothNoise(c.q + 31, c.r - 17, seed + 99, 0.65);
-    let h = n1 * 0.68 + n2 * 0.32;
+    let h = n1 * 0.68 + n2 * 0.32 + elevationBias;
 
-    // Slight island falloff at map edge
+    // Island falloff at map edge
     const edgeRatio = hexDist(c, { q: 0, r: 0 }) / radius;
-    if (edgeRatio > 0.88) h -= 0.16;
+    if (edgeRatio > 0.88) h -= edgePenalty;
 
-    // Pull land up around capitals so every tribe has a solid homeland
-    let nearestTribe: TribeId = 'frelia';
+    // Assign biome from nearest active tribe & pull land up around capitals
+    let nearestTribe: TribeId = tribes[0];
     let minCapDist = Infinity;
-    for (const t of TRIBE_LIST) {
-      const d = hexDist(c, capitalCoords[t]);
+    for (const t of tribes) {
+      const cap = capitalCoords[t]!;
+      const d = hexDist(c, cap);
       const jittered = d + (hash2d(c.q, c.r, seed + 55) - 0.5) * 1.1;
       if (jittered < minCapDist) {
         minCapDist = jittered;
         nearestTribe = t;
       }
       if (d <= 2) {
-        h = Math.max(h, d === 0 ? 0.62 : d === 1 ? 0.55 : 0.44);
+        const minLand = mapType === 'archipelago' ? (d === 0 ? 0.62 : d === 1 ? 0.52 : 0.37) : d === 0 ? 0.62 : d === 1 ? 0.55 : 0.45;
+        h = Math.max(h, minLand);
       }
     }
 
     // Center island boost so mid-map clashes happen
     if (hexDist(c, { q: 0, r: 0 }) <= 2) {
-      h += 0.12;
+      h += centerBoost;
     }
 
     let terrain: TerrainType;
     if (h < 0.35) terrain = 'ocean';
     else if (h < 0.43) terrain = 'water';
-    else if (h < 0.62) terrain = 'plain';
-    else if (h < 0.77) terrain = 'forest';
+    else if (h < 0.64) terrain = 'plain';
+    else if (h < 0.79) terrain = 'forest';
     else terrain = 'mountain';
 
     tiles.set(key, {
@@ -130,8 +172,35 @@ export function generateMap(mapSize: MapSize, seed = Math.floor(Math.random() * 
       hasRoad: false,
       hasRuins: false,
       ownerCityId: null,
-      elevation: terrain === 'ocean' ? -0.22 : terrain === 'water' ? -0.1 : terrain === 'mountain' ? 0.35 : 0.08 + rand() * 0.05,
+      elevation:
+        terrain === 'ocean'
+          ? -0.22
+          : terrain === 'water'
+            ? -0.1
+            : terrain === 'mountain'
+              ? 0.35
+              : 0.08 + rand() * 0.05,
     });
+  }
+
+  // On Pangaea, guarantee land bridge from each capital toward map center so no tribe is water-locked
+  if (mapType === 'pangaea') {
+    for (const t of tribes) {
+      let cur = { ...capitalCoords[t]! };
+      let guard = 0;
+      while ((cur.q !== 0 || cur.r !== 0) && guard++ < radius + 4) {
+        const neighbors = hexNeighbors(cur).filter((n) => tiles.has(hexKey(n.q, n.r)));
+        neighbors.sort((a, b) => hexDist(a, { q: 0, r: 0 }) - hexDist(b, { q: 0, r: 0 }));
+        const next = neighbors[0];
+        if (!next) break;
+        const nt = tiles.get(hexKey(next.q, next.r))!;
+        if (nt.terrain === 'ocean' || nt.terrain === 'water') {
+          nt.terrain = 'plain';
+          nt.elevation = 0.1;
+        }
+        cur = next;
+      }
+    }
   }
 
   // Ensure shallow water wraps land (no ocean directly adjacent to land without water)
@@ -148,9 +217,8 @@ export function generateMap(mapSize: MapSize, seed = Math.floor(Math.random() * 
     }
   }
 
-  // Create cities: 4 capitals first
+  // Create cities: active tribe capitals first
   const cities = new Map<string, City>();
-  const usedNames = new Set<string>();
 
   const claimCityTerritory = (city: City) => {
     const inBorder = hexInRange({ q: city.q, r: city.r }, city.borderRadius);
@@ -162,16 +230,15 @@ export function generateMap(mapSize: MapSize, seed = Math.floor(Math.random() * 
     }
   };
 
-  for (const tribe of TRIBE_LIST) {
-    const coord = capitalCoords[tribe];
-    const key = capitalKeys[tribe];
+  for (const tribe of tribes) {
+    const coord = capitalCoords[tribe]!;
+    const key = capitalKeys[tribe]!;
     const capTile = tiles.get(key)!;
     capTile.terrain = 'plain';
     capTile.elevation = 0.12;
     capTile.resource = null;
 
     const cityName = TRIBES[tribe].cityNames[0];
-    usedNames.add(cityName);
 
     const city: City = {
       id: `city_${tribe}_cap`,
@@ -181,11 +248,13 @@ export function generateMap(mapSize: MapSize, seed = Math.floor(Math.random() * 
       tileKey: key,
       ownerId: tribe,
       isCapital: true,
+      isOriginalCapital: true,
       level: 1,
       devPoints: 0,
       devNeeded: 2,
       hasWall: false,
       connectedToCapital: true,
+      tradeGrantedTribes: [tribe],
       borderRadius: 1,
       popBonus: 0,
       goldBonus: 0,
@@ -196,12 +265,11 @@ export function generateMap(mapSize: MapSize, seed = Math.floor(Math.random() * 
     cities.set(city.id, city);
     claimCityTerritory(city);
 
-    // Guarantee starter resources matching tribe's starting tech around capital
+    // Guarantee starter resources matching tribe's starting tech around capital + at least 2 land tiles
     const ring1 = hexNeighbors(coord)
       .map((n) => tiles.get(hexKey(n.q, n.r)))
       .filter((t): t is Tile => Boolean(t));
 
-    // Ensure at least 2 starter resource tiles in ring 1
     const startTech = TRIBES[tribe].startingTech;
     if (startTech === 'fruit' || startTech === 'cheese') {
       const res: ResourceType = startTech;
@@ -211,7 +279,6 @@ export function generateMap(mapSize: MapSize, seed = Math.floor(Math.random() * 
         ring1[k].resource = res;
       }
     } else if (startTech === 'clam') {
-      // Arthunion: guarantee 2 coastal water tiles with clams + rest land
       for (let k = 0; k < Math.min(2, ring1.length); k++) {
         ring1[k].terrain = 'water';
         ring1[k].elevation = -0.1;
@@ -224,11 +291,30 @@ export function generateMap(mapSize: MapSize, seed = Math.floor(Math.random() * 
         }
       }
     } else if (startTech === 'gem') {
-      // Hann: guarantee 2 mountains with gems + plains
       for (let k = 0; k < Math.min(2, ring1.length); k++) {
         ring1[k].terrain = 'mountain';
         ring1[k].elevation = 0.36;
         ring1[k].resource = 'gem';
+      }
+      for (let k = 2; k < Math.min(4, ring1.length); k++) {
+        if (ring1[k].terrain === 'ocean' || ring1[k].terrain === 'water') {
+          ring1[k].terrain = 'plain';
+          ring1[k].elevation = 0.1;
+        }
+      }
+    }
+  }
+
+  // Re-ensure shallow water wraps any freshly carved land/water near capitals
+  for (const tile of tiles.values()) {
+    if (tile.terrain === 'ocean') {
+      const adjLand = hexNeighbors(tile).some((n) => {
+        const nt = tiles.get(hexKey(n.q, n.r));
+        return nt && nt.terrain !== 'ocean' && nt.terrain !== 'water';
+      });
+      if (adjLand) {
+        tile.terrain = 'water';
+        tile.elevation = -0.1;
       }
     }
   }
@@ -247,8 +333,7 @@ export function generateMap(mapSize: MapSize, seed = Math.floor(Math.random() * 
   let vIdx = 0;
 
   for (const tile of landCandidates) {
-    if (cities.size >= 4 + targetVillages) break;
-    // Check distance to all existing cities (min 3)
+    if (cities.size >= tribeCount + targetVillages) break;
     let ok = true;
     for (const c of cities.values()) {
       if (hexDist(tile, c) < 3) {
@@ -274,11 +359,13 @@ export function generateMap(mapSize: MapSize, seed = Math.floor(Math.random() * 
       tileKey: tile.key,
       ownerId: null,
       isCapital: false,
+      isOriginalCapital: false,
       level: 1,
       devPoints: 0,
       devNeeded: 2,
       hasWall: false,
       connectedToCapital: false,
+      tradeGrantedTribes: [],
       borderRadius: 1,
       popBonus: 0,
       goldBonus: 0,
@@ -295,7 +382,7 @@ export function generateMap(mapSize: MapSize, seed = Math.floor(Math.random() * 
     const roll = rand();
     if (tile.terrain === 'plain') {
       if (roll < 0.22) tile.resource = 'fruit';
-      else if (roll < 0.40) tile.resource = 'cheese';
+      else if (roll < 0.4) tile.resource = 'cheese';
     } else if (tile.terrain === 'forest') {
       if (roll < 0.36) tile.resource = 'meat';
     } else if (tile.terrain === 'mountain') {
@@ -314,12 +401,11 @@ export function generateMap(mapSize: MapSize, seed = Math.floor(Math.random() * 
   let ruinsPlaced = 0;
   for (const tile of ruinCandidates) {
     if (ruinsPlaced >= targetRuins) break;
-    // Keep away from immediate capital ring
-    const nearCap = TRIBE_LIST.some((tr) => hexDist(tile, capitalCoords[tr]) <= 2);
+    const nearCap = tribes.some((tr) => hexDist(tile, capitalCoords[tr]!) <= 2);
     if (nearCap) continue;
     tile.hasRuins = true;
     ruinsPlaced++;
   }
 
-  return { radius, tiles, cities, capitalKeys };
+  return { radius, tiles, cities, capitalKeys, activeTribes: tribes };
 }
