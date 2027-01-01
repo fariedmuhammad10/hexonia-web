@@ -98,6 +98,8 @@ def make_palette():
         "mane": make_mat("MatMane", "#3b2314", rough=0.72, metal=0.0),
         "face_hero": make_face_mat("FaceHero", "face_hero.png"),
         "face_arabis": make_face_mat("FaceArabis", "face_arabis.png"),
+        "face_katumba": make_face_mat("FaceKatumba", "face_katumba.png"),
+        "face_ragnar": make_face_mat("FaceRagnar", "face_ragnar.png"),
         "face_noble": make_face_mat("FaceNoble", "face_noble.png"),
         "face_assassin": make_face_mat("FaceAssassin", "face_assassin.png"),
         "face_mystic": make_face_mat("FaceMystic", "face_mystic.png"),

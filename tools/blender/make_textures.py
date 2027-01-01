@@ -122,6 +122,8 @@ def main():
     files = [
         draw_chibi_face("face_hero.png", skin=(251, 215, 183), iris=(56, 132, 224), fierce=True),
         draw_chibi_face("face_arabis.png", skin=(222, 168, 118), brow=(38, 22, 14), iris=(196, 128, 36), fierce=True),
+        draw_chibi_face("face_katumba.png", skin=(204, 142, 92), brow=(28, 20, 14), iris=(16, 185, 129), fierce=True),
+        draw_chibi_face("face_ragnar.png", skin=(252, 224, 202), brow=(180, 108, 42), iris=(56, 189, 248), fierce=True, beard_color=(188, 102, 34)),
         draw_chibi_face("face_noble.png", skin=(252, 218, 188), iris=(124, 77, 255), beard_color=(72, 46, 32)),
         draw_chibi_face("face_assassin.png", skin=(222, 168, 118), brow=(20, 20, 28), iris=(245, 158, 11), fierce=True, mask_color=(153, 27, 27)),
         draw_chibi_face("face_mystic.png", skin=(251, 219, 192), brow=(52, 42, 62), mystic_glow=(56, 189, 248)),

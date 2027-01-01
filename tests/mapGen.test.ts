@@ -7,11 +7,13 @@ describe('map generator', () => {
   const sizes: MapSize[] = ['small', 'normal', 'large'];
   const types: MapType[] = ['continents', 'pangaea', 'archipelago'];
 
-  it('generates distinct non-overlapping capitals for 2, 3, and 4 tribes across all sizes and types', () => {
+  it('generates distinct non-overlapping capitals for 2, 3, 4, 5, and 6 tribes across all sizes and types', () => {
     const tribeSets: TribeId[][] = [
       ['frelia', 'arabis'],
       ['frelia', 'arthunion', 'hann'],
       ['frelia', 'arthunion', 'arabis', 'hann'],
+      ['frelia', 'arthunion', 'arabis', 'hann', 'katumba'],
+      ['frelia', 'arthunion', 'arabis', 'hann', 'katumba', 'ragnar'],
     ];
 
     for (const mapSize of sizes) {

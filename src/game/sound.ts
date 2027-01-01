@@ -43,6 +43,22 @@ const TRIBE_THEMES: Record<TribeId, TribeMusicTheme> = {
     melodyWave: 'sine',
     pluckWave: 'triangle',
   },
+  // Katumba: Rhythmic Andean/Jungle Pentatonic Marimba & Pan-Flute
+  katumba: {
+    scale: [220.0, 261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 587.33],
+    bass: [110.0, 130.81, 146.83, 164.81],
+    tempoMs: 390,
+    melodyWave: 'sine',
+    pluckWave: 'triangle',
+  },
+  // Ragnar: Heroic Nordic Dorian Strings & Deep Fjord War-Horn
+  ragnar: {
+    scale: [246.94, 277.18, 293.66, 329.63, 369.99, 415.3, 440.0, 493.88],
+    bass: [123.47, 146.83, 164.81, 185.0],
+    tempoMs: 470,
+    melodyWave: 'sawtooth',
+    pluckWave: 'triangle',
+  },
 };
 
 class SoundEngine {

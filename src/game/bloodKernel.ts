@@ -75,6 +75,24 @@ interface BloodWasmExports {
     outPtr: number,
     outLen: number
   ) => number;
+  hex_ai_focus_fire_target?: (
+    targetCount: number,
+    hpPtr: number,
+    hpLen: number,
+    maxHpPtr: number,
+    maxHpLen: number,
+    combDmgPtr: number,
+    combDmgLen: number,
+    atksPtr: number,
+    atksLen: number,
+    valPtr: number,
+    valLen: number,
+    flagsPtr: number,
+    flagsLen: number,
+    isHard: number,
+    outPtr: number,
+    outLen: number
+  ) => number;
   hex_root: (flag: number) => number;
 }
 
@@ -108,6 +126,7 @@ class BloodKernelRuntime {
   private threatOutPtr = 0;
   private enemyBufPtr = 0; // 5 * AI_MAX_ENEMIES * 4 bytes (q, r, atk, range, reach)
   private candBufPtr = 0;  // 7 * AI_MAX_CANDS * 4 bytes (flags, threat, gdist, kill, dmg, ctr, outScores)
+  private focusBufPtr = 0; // 7 * AI_MAX_ENEMIES * 4 bytes (hp, maxHp, combDmg, atks, val, flags, outPrio)
   private loadError: string | null = null;
   private listeners: Array<() => void> = [];
 
@@ -171,7 +190,8 @@ class BloodKernelRuntime {
       const threatOutPtr = ex.blood_alloc(SCRATCH_CAP * 4, 16) >>> 0;
       const enemyBufPtr = ex.blood_alloc(5 * AI_MAX_ENEMIES * 4, 16) >>> 0;
       const candBufPtr = ex.blood_alloc(7 * AI_MAX_CANDS * 4, 16) >>> 0;
-      if (!boardPtr || !outPtr || !threatOutPtr || !enemyBufPtr || !candBufPtr) {
+      const focusBufPtr = ex.blood_alloc(7 * AI_MAX_ENEMIES * 4, 16) >>> 0;
+      if (!boardPtr || !outPtr || !threatOutPtr || !enemyBufPtr || !candBufPtr || !focusBufPtr) {
         throw new Error('blood_alloc failed');
       }
 
@@ -181,6 +201,7 @@ class BloodKernelRuntime {
       this.threatOutPtr = threatOutPtr;
       this.enemyBufPtr = enemyBufPtr;
       this.candBufPtr = candBufPtr;
+      this.focusBufPtr = focusBufPtr;
       this.wasmBytes = bytes.byteLength;
       this.versionHex = '0x' + ver.toString(16).padStart(8, '0');
       this.loadError = null;
@@ -390,6 +411,61 @@ class BloodKernelRuntime {
     this.calls.total++;
     const scores = new Int32Array(this.exports.memory.buffer, pOut, n).slice();
     return { bestIdx, scores };
+  }
+
+  /** Multi-Unit Coordinated Focus-Fire Target Evaluator in Blood WASM v6.0 */
+  computeFocusFire(
+    targetHp: Int32Array,
+    targetMaxHp: Int32Array,
+    combinedDmg: Int32Array,
+    attackersCount: Int32Array,
+    targetValue: Int32Array,
+    targetFlags: Uint32Array,
+    isHard: boolean
+  ): { bestIdx: number; priorities: Int32Array } | null {
+    if (!this.isActive() || !this.exports?.hex_ai_focus_fire_target) return null;
+    const n = Math.min(targetHp.length, AI_MAX_ENEMIES);
+    if (n <= 0) return null;
+
+    const stride = AI_MAX_ENEMIES * 4;
+    const pHp = this.focusBufPtr;
+    const pMhp = pHp + stride;
+    const pCd = pMhp + stride;
+    const pAtk = pCd + stride;
+    const pVal = pAtk + stride;
+    const pFl = pVal + stride;
+    const pOut = pFl + stride;
+
+    const buf = this.exports.memory.buffer;
+    new Int32Array(buf, pHp, n).set(targetHp.subarray(0, n));
+    new Int32Array(buf, pMhp, n).set(targetMaxHp.subarray(0, n));
+    new Int32Array(buf, pCd, n).set(combinedDmg.subarray(0, n));
+    new Int32Array(buf, pAtk, n).set(attackersCount.subarray(0, n));
+    new Int32Array(buf, pVal, n).set(targetValue.subarray(0, n));
+    new Uint32Array(buf, pFl, n).set(targetFlags.subarray(0, n));
+
+    const bestIdx = this.exports.hex_ai_focus_fire_target(
+      n,
+      pHp,
+      AI_MAX_ENEMIES,
+      pMhp,
+      AI_MAX_ENEMIES,
+      pCd,
+      AI_MAX_ENEMIES,
+      pAtk,
+      AI_MAX_ENEMIES,
+      pVal,
+      AI_MAX_ENEMIES,
+      pFl,
+      AI_MAX_ENEMIES,
+      isHard ? 1 : 0,
+      pOut,
+      AI_MAX_ENEMIES
+    );
+    this.calls.ai++;
+    this.calls.total++;
+    const priorities = new Int32Array(this.exports.memory.buffer, pOut, n).slice();
+    return { bestIdx, priorities };
   }
 
   /** Bit-exact JavaScript twin of `hex_bench_tactical` for a fair head-to-head browser benchmark */

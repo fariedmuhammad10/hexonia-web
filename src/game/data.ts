@@ -1,6 +1,6 @@
 import { BuildingDef, BuildingType, TechDef, TechId, TechPath, TribeDef, TribeId, UnitDef, UnitTypeId } from './types';
 
-export const TRIBE_LIST: TribeId[] = ['frelia', 'arthunion', 'arabis', 'hann'];
+export const TRIBE_LIST: TribeId[] = ['frelia', 'arthunion', 'arabis', 'hann', 'katumba', 'ragnar'];
 
 export const TRIBES: Record<TribeId, TribeDef> = {
   frelia: {
@@ -87,6 +87,49 @@ export const TRIBES: Record<TribeId, TribeDef> = {
       roof: '#c53030',
     },
     cityNames: ['Hann', 'Longwei', 'Jadefall', 'Kuroda', 'Redblossom', 'Tianshan', 'Shenyang'],
+  },
+  katumba: {
+    id: 'katumba',
+    name: 'Katumba',
+    title: 'Solar Jungle',
+    description: 'Fierce emerald temple hunters. Starts with Meat & Archer. Unique: Jaguar Warrior.',
+    startingTech: 'meat',
+    startingExtraUnit: 'archer',
+    uniqueUnit: 'jaguar_warrior',
+    guardianUnit: 'quetzal',
+    secondaryGuardian: 'shaman',
+    colors: {
+      primary: '#10b981',
+      secondary: '#34d399',
+      accent: '#f59e0b',
+      plain: '#59b868',
+      forest: '#1b6d43',
+      mountain: '#6a7c70',
+      roof: '#047857',
+    },
+    cityNames: ['Katumba', 'Chichen', 'Tikal', 'Xibalba', 'Teotihu', 'Palenque', 'Quetzalco'],
+  },
+  ragnar: {
+    id: 'ragnar',
+    name: 'Ragnar',
+    title: 'Frostfjord Clan',
+    description: 'Nordic ice raiders. Starts with Gem, Warrior & +1 Boat Move. Unique: Berserker.',
+    startingTech: 'gem',
+    startingExtraUnit: 'warrior',
+    boatMoveBonus: 1,
+    uniqueUnit: 'berserker',
+    guardianUnit: 'frost_yeti',
+    secondaryGuardian: 'valkyrie',
+    colors: {
+      primary: '#0ea5e9',
+      secondary: '#7dd3fc',
+      accent: '#f8fafc',
+      plain: '#bad9e8',
+      forest: '#457688',
+      mountain: '#94a3b8',
+      roof: '#0369a1',
+    },
+    cityNames: ['Ragnar', 'Asgard', 'Valhalla', 'Skjold', 'Jotunheim', 'Niflheim', 'Kattegat'],
   },
 };
 
@@ -392,7 +435,7 @@ export const TECHS: Record<TechId, TechDef> = {
     baseCost: 6,
     icon: '🔱',
     unlocksUnit: 'spearman',
-    description: 'Train Spearman: strong counter & Pierce through 2 tiles.',
+    description: 'Train Spearman: strong counter & Pierce through 2 tiles (Katumba: Jaguar Warrior!).',
   },
   swordsman: {
     id: 'swordsman',
@@ -403,7 +446,7 @@ export const TECHS: Record<TechId, TechDef> = {
     baseCost: 7,
     icon: '🗡️',
     unlocksUnit: 'swordsman',
-    description: 'Train Swordsman: heavy elite melee brawler.',
+    description: 'Train Swordsman: heavy elite melee brawler (Ragnar: Berserker!).',
   },
   mineral_mastery: {
     id: 'mineral_mastery',
@@ -743,6 +786,30 @@ export const UNITS: Record<UnitTypeId, UnitDef> = {
     abilities: ['rush', 'splash'],
     description: 'Hann Unique. Transforms into the ironclad dragon Turtle Ship on water!',
   },
+  jaguar_warrior: {
+    id: 'jaguar_warrior',
+    name: 'Jaguar Warrior',
+    waterName: 'Jungle Canoe',
+    cost: 6,
+    tech: 'spearman',
+    tribeOnly: 'katumba',
+    stats: { hp: 25, attack: 15, defense: 8, counter: 12, move: 2, range: 1, sight: 2 },
+    waterStats: { hp: 25, attack: 12, defense: 8, counter: 9, move: 2, range: 1, sight: 2 },
+    abilities: ['rush', 'stealth', 'retreat'],
+    description: 'Katumba Unique. Stealthy obsidian-club stalker with 2 Move & Retreat.',
+  },
+  berserker: {
+    id: 'berserker',
+    name: 'Berserker',
+    waterName: 'Longship Raider',
+    cost: 8,
+    tech: 'swordsman',
+    tribeOnly: 'ragnar',
+    stats: { hp: 32, attack: 18, defense: 10, counter: 15, move: 1, range: 1, sight: 1 },
+    waterStats: { hp: 32, attack: 14, defense: 11, counter: 12, move: 3, range: 1, sight: 2 },
+    abilities: ['rush', 'rampage'],
+    description: 'Ragnar Unique. Twin-axe Nordic juggernaut with chain-kill Rampage.',
+  },
 
   // === PRIMARY GUARDIANS ===
   stone_golem: {
@@ -790,6 +857,28 @@ export const UNITS: Record<UnitTypeId, UnitDef> = {
     waterStats: { hp: 45, attack: 16, defense: 11, counter: 12, move: 2, range: 1, sight: 2 },
     abilities: ['rush', 'rampage'],
     description: 'Hann Guardian. Apex melee beast with 20 ATK & chain-kill Rampage.',
+  },
+  quetzal: {
+    id: 'quetzal',
+    name: 'Quetzal',
+    cost: 0,
+    tech: null,
+    isGuardian: true,
+    stats: { hp: 38, attack: 16, defense: 11, counter: 12, move: 2, range: 2, sight: 2 },
+    abilities: ['rush', 'flight', 'pierce'],
+    description: 'Katumba Guardian. Winged Feathered Serpent with Flight & 2-tile Pierce beams.',
+  },
+  frost_yeti: {
+    id: 'frost_yeti',
+    name: 'Frost Yeti',
+    waterName: 'Glacier Barge',
+    cost: 0,
+    tech: null,
+    isGuardian: true,
+    stats: { hp: 48, attack: 17, defense: 16, counter: 16, move: 2, range: 1, sight: 2 },
+    waterStats: { hp: 48, attack: 15, defense: 14, counter: 13, move: 3, range: 1, sight: 2 },
+    abilities: ['rush', 'knockback', 'splash'],
+    description: 'Ragnar Guardian. Colossal glacier titan with Knockback & ice-quake Splash.',
   },
 
   // === SECONDARY GUARDIANS ===
@@ -839,6 +928,28 @@ export const UNITS: Record<UnitTypeId, UnitDef> = {
     abilities: ['rush', 'heal_aura', 'splash'],
     description: 'Hann 2nd Guardian. Mystic jade healer with explosive orb Splash.',
   },
+  shaman: {
+    id: 'shaman',
+    name: 'Sun Shaman',
+    waterName: 'Sun Totem Raft',
+    cost: 0,
+    tech: null,
+    isGuardian: true,
+    stats: { hp: 36, attack: 13, defense: 12, counter: 11, move: 2, range: 2, sight: 2 },
+    waterStats: { hp: 36, attack: 12, defense: 11, counter: 10, move: 2, range: 2, sight: 2 },
+    abilities: ['rush', 'heal_aura', 'hellfire'],
+    description: 'Katumba 2nd Guardian. Blazing jungle mystic with Heal Aura & solar Hellfire.',
+  },
+  valkyrie: {
+    id: 'valkyrie',
+    name: 'Valkyrie',
+    cost: 0,
+    tech: null,
+    isGuardian: true,
+    stats: { hp: 38, attack: 15, defense: 13, counter: 13, move: 3, range: 1, sight: 2 },
+    abilities: ['rush', 'flight', 'heal_aura'],
+    description: 'Ragnar 2nd Guardian. Winged Nordic sky warrior with 3-move Flight & Heal Aura.',
+  },
 };
 
 export const TRAINABLE_UNITS: UnitTypeId[] = [
@@ -847,9 +958,11 @@ export const TRAINABLE_UNITS: UnitTypeId[] = [
   'horseman',
   'assassin',
   'spearman',
+  'jaguar_warrior',
   'archer',
   'arbalist',
   'swordsman',
+  'berserker',
   'knight',
   'paladin',
   'cannon',

@@ -1,9 +1,10 @@
 import { runAiTurnSteps } from './game/ai';
 import { bloodKernel } from './game/bloodKernel';
-import { UNITS } from './game/data';
+import { TRIBES, UNITS } from './game/data';
 import { GameEngine } from './game/engine';
 import { sound } from './game/sound';
-import { BuildingType, GameConfig, GameEvent, TechId, UnitTypeId } from './game/types';
+import { BuildingType, GameConfig, GameEvent, SerializedGameState, TechId, TribeId, UnitTypeId } from './game/types';
+import { P2PMultiplayer } from './net/p2pMultiplayer';
 import { Scene3D } from './render/scene3d';
 import { preloadHexoniaGlbs } from './render/glbRegistry';
 import { HudController } from './ui/hud';
@@ -20,6 +21,7 @@ let cycleIndex = 0;
 let isAiTurnRunning = false;
 let skipAiAnimation = false;
 let lastEnterWarnAt = 0;
+let suppressP2PBroadcast = false;
 
 const viewport = document.getElementById('viewport')!;
 const minimapCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
@@ -27,14 +29,123 @@ const minimap = new Minimap(minimapCanvas, (wx, wz) => {
   scene3d?.focusOnWorld(wx, wz);
 });
 
+function isWaitingForRemotePeer(): boolean {
+  if (!engine || !p2p.isActive()) return false;
+  return !p2p.isMyTurn(engine.activeHumanTribe);
+}
+
+function isInputLocked(): boolean {
+  return isAiTurnRunning || isWaitingForRemotePeer();
+}
+
+function refreshHudWithOnlineState(): void {
+  if (!engine) return;
+  if (isAiTurnRunning) {
+    hud.refresh(true, 'Enemy turn...');
+    return;
+  }
+  if (isWaitingForRemotePeer()) {
+    const active = TRIBES[engine.activeHumanTribe];
+    hud.setAiTurnBanner(
+      engine.activeHumanTribe,
+      `<span class="lb-dot" style="background:${active.colors.primary}"></span>🌐 Waiting for ${active.name} (Online)...`
+    );
+    hud.refresh(true, `Waiting for ${active.name}...`);
+  } else {
+    hud.setAiTurnBanner(null);
+    hud.refresh(false);
+  }
+}
+
+const p2p = new P2PMultiplayer({
+  onStatusChange(st) {
+    hud.setP2PStatus(st);
+  },
+  onPeerConnected(remoteTribe) {
+    hud.showToast(`🌐 ${TRIBES[remoteTribe].name} joined your room! Match is live!`);
+    refreshHudWithOnlineState();
+  },
+  onReceiveState(remoteState: SerializedGameState, localTribe: TribeId, toast?: string) {
+    suppressP2PBroadcast = true;
+    try {
+      if (!engine || p2p.status.role === 'guest') {
+        hud.enterGameUi();
+        if (!engine) {
+          attachEngine(new GameEngine(remoteState.config, remoteState, false), toast || `Synced Turn ${remoteState.turn}!`);
+        } else {
+          engine.applyRemoteState(remoteState);
+        }
+      } else {
+        engine.applyRemoteState(remoteState);
+      }
+      if (engine) {
+        // When it's NOT our turn, still keep HUD & Fog of War showing our local perspective on next sync;
+        // when it IS our turn, switch camera & theme to our tribe!
+        if (engine.activeHumanTribe === localTribe) {
+          sound.turn();
+          sound.setMusicTheme(localTribe);
+          hud.showToast(toast || `⚔️ Your turn (${TRIBES[localTribe].name}, Turn ${engine.turn})!`);
+        } else if (toast) {
+          hud.showToast(toast);
+        }
+        // If Host received state after Guest ended turn and no other humans remain, Host runs AI turns & syncs back!
+        if (p2p.status.role === 'host' && engine.activeHumanTribe === p2p.status.localTribe && !engine.gameOver) {
+          refreshHudWithOnlineState();
+        } else {
+          refreshHudWithOnlineState();
+        }
+      }
+    } finally {
+      suppressP2PBroadcast = false;
+    }
+  },
+  onToast(msg) {
+    hud.showToast(msg);
+  },
+});
+
 const hud = new HudController({
   onStartGame(config: GameConfig) {
+    p2p.disconnect();
     isAiTurnRunning = false;
     skipAiAnimation = true;
     hud.setAiTurnBanner(null);
-    attachEngine(new GameEngine(config), `Lead ${config.playerTribe.toUpperCase()} to glory!`);
+    attachEngine(new GameEngine(config), `Lead ${TRIBES[config.playerTribe].name} to glory!`);
+  },
+  onHostOnline(config: GameConfig) {
+    isAiTurnRunning = false;
+    skipAiAnimation = true;
+    hud.setAiTurnBanner(null);
+    const onlineCfg: GameConfig = { ...config, humanCount: 2 };
+    const newEngine = new GameEngine(onlineCfg, undefined, false);
+    const hostTribe = newEngine.activeTribes[0];
+    const guestTribe = newEngine.activeTribes[1];
+    attachEngine(newEngine, `Hosting Online Match as ${TRIBES[hostTribe].name}!`);
+    p2p.hostRoom(hostTribe, guestTribe, () => {
+      if (!engine) return null;
+      return { state: engine.serialize(), guestTribe };
+    });
+    refreshHudWithOnlineState();
+  },
+  onJoinOnline(roomCode: string) {
+    isAiTurnRunning = false;
+    skipAiAnimation = true;
+    p2p.joinRoom(roomCode);
+  },
+  onCopyInvite() {
+    const url = p2p.getShareUrl();
+    const text = `Join my HEXONIA v6.0 match! Room: ${p2p.status.roomCode} — ${url}`;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(url).then(
+        () => hud.showToast(`📋 Invite link copied (${p2p.status.roomCode})!`),
+        () => hud.showToast(text)
+      );
+    } else {
+      hud.showToast(text);
+    }
   },
   onContinueSave() {
+    p2p.disconnect();
     const restored = GameEngine.loadFromStorage();
     if (restored) {
       isAiTurnRunning = false;
@@ -43,13 +154,26 @@ const hud = new HudController({
     }
   },
   onResumeActive() {
-    hud.refresh(isAiTurnRunning);
+    refreshHudWithOnlineState();
   },
   onEndTurn() {
-    if (!engine || engine.gameOver || isAiTurnRunning) return;
+    if (!engine || engine.gameOver || isInputLocked()) return;
     sound.turn();
     clearSelection();
+
     const nextHuman = engine.getNextHotseatHuman();
+    if (p2p.isActive()) {
+      if (nextHuman) {
+        engine.switchToHumanTribe(nextHuman, true);
+        p2p.broadcastState(engine.serialize(), `⚔️ ${TRIBES[nextHuman].name}'s Turn (Turn ${engine.turn})`);
+        refreshHudWithOnlineState();
+        return;
+      }
+      // Last human in online turn finished -> run AI turns & broadcast back to peer!
+      void runAnimatedAiPhase();
+      return;
+    }
+
     if (nextHuman) {
       const turnNum = engine.turn;
       hud.showHotseatHandoff(nextHuman, turnNum, () => {
@@ -68,7 +192,7 @@ const hud = new HudController({
     skipAiAnimation = true;
   },
   onCycleReadyUnit() {
-    if (!engine || !scene3d || isAiTurnRunning) return;
+    if (!engine || !scene3d || isInputLocked()) return;
     const ready = engine.getPlayerUnits(engine.humanTribe).filter((u) => engine!.canUnitAct(u));
     if (ready.length === 0) {
       hud.showToast('All units have finished acting this turn!');
@@ -80,7 +204,7 @@ const hud = new HudController({
     scene3d.focusOnTile(target.tileKey);
   },
   onUndoMove() {
-    if (!engine || isAiTurnRunning) return;
+    if (!engine || isInputLocked()) return;
     if (engine.undoLastMove()) {
       sound.undo();
       clearPendingAttack();
@@ -90,56 +214,56 @@ const hud = new HudController({
     scene3d?.rotateCamera(delta);
   },
   onHarvest(tileKey: string) {
-    if (!engine || isAiTurnRunning) return;
+    if (!engine || isInputLocked()) return;
     if (engine.harvestTile(engine.humanTribe, tileKey)) sound.coin();
   },
   onBuild(tileKey: string, bType: BuildingType) {
-    if (!engine || isAiTurnRunning) return;
+    if (!engine || isInputLocked()) return;
     if (engine.buildOnTile(engine.humanTribe, tileKey, bType)) sound.build();
   },
   onDestroyBuilding(tileKey: string) {
-    if (!engine || isAiTurnRunning) return;
+    if (!engine || isInputLocked()) return;
     if (engine.destroyBuilding(engine.humanTribe, tileKey)) sound.click();
   },
   onBuildRoad(tileKey: string) {
-    if (!engine || isAiTurnRunning) return;
+    if (!engine || isInputLocked()) return;
     if (engine.buildRoad(engine.humanTribe, tileKey)) sound.build();
   },
   onBuildWall(cityId: string) {
-    if (!engine || isAiTurnRunning) return;
+    if (!engine || isInputLocked()) return;
     if (engine.buildCityWall(engine.humanTribe, cityId)) sound.build();
   },
   onTrain(cityId: string, unitType: UnitTypeId) {
-    if (!engine || isAiTurnRunning) return;
+    if (!engine || isInputLocked()) return;
     if (engine.trainUnit(engine.humanTribe, cityId, unitType)) sound.build();
   },
   onHealUnit(unitId: string) {
-    if (!engine || isAiTurnRunning) return;
+    if (!engine || isInputLocked()) return;
     if (engine.healUnit(unitId)) {
       sound.coin();
       clearSelection();
     }
   },
   onCastHealAura(unitId: string) {
-    if (!engine || isAiTurnRunning) return;
+    if (!engine || isInputLocked()) return;
     if (engine.castHealAura(unitId)) {
       sound.levelUp();
       clearSelection();
     }
   },
   onDisbandUnit(unitId: string) {
-    if (!engine || isAiTurnRunning) return;
+    if (!engine || isInputLocked()) return;
     if (engine.disbandUnit(engine.humanTribe, unitId)) {
       sound.coin();
       clearSelection();
     }
   },
   onResearch(techId: TechId) {
-    if (!engine || isAiTurnRunning) return;
+    if (!engine || isInputLocked()) return;
     if (engine.researchTech(engine.humanTribe, techId)) sound.levelUp();
   },
   onApplyUpgrade(cityId: string, optionId: string) {
-    if (!engine || isAiTurnRunning) return;
+    if (!engine || isInputLocked()) return;
     const isGuardian = optionId.startsWith('guardian:');
     if (engine.applyCityUpgrade(cityId, optionId)) {
       if (isGuardian) sound.guardian();
@@ -147,7 +271,7 @@ const hud = new HudController({
     }
   },
   onSelectLayer(layer: 'unit' | 'board') {
-    if (!engine || !selectedTileKey || isAiTurnRunning) return;
+    if (!engine || !selectedTileKey || isInputLocked()) return;
     clearPendingAttack();
     selectionLayer = layer;
     if (layer === 'unit') {
@@ -181,7 +305,7 @@ async function runAnimatedAiPhase(): Promise<void> {
   const activeEngine = engine;
   isAiTurnRunning = true;
   skipAiAnimation = false;
-  hud.refresh(true);
+  refreshHudWithOnlineState();
 
   try {
     for (const tribeId of activeEngine.activeTribes) {
@@ -193,7 +317,6 @@ async function runAnimatedAiPhase(): Promise<void> {
         hud.setAiTurnBanner(tribeId);
       }
 
-      // Batch silent economy/setup at start of AI tribe turn
       activeEngine.beginBatch();
       activeEngine.startTribeTurn(tribeId);
       activeEngine.endBatch();
@@ -211,7 +334,12 @@ async function runAnimatedAiPhase(): Promise<void> {
 
     if (engine === activeEngine) {
       activeEngine.finishAiPhaseAndStartHumanTurn();
-      if (activeEngine.isHotseatMatch() && !activeEngine.gameOver) {
+      if (p2p.isActive()) {
+        p2p.broadcastState(
+          activeEngine.serialize(),
+          `Turn ${activeEngine.turn} — ${TRIBES[activeEngine.humanTribe].name}'s Turn!`
+        );
+      } else if (activeEngine.isHotseatMatch() && !activeEngine.gameOver) {
         const nextTribe = activeEngine.humanTribe;
         sound.setMusicTheme(nextTribe);
         hud.showHotseatHandoff(nextTribe, activeEngine.turn, () => {
@@ -226,8 +354,7 @@ async function runAnimatedAiPhase(): Promise<void> {
   } finally {
     if (engine === activeEngine) {
       isAiTurnRunning = false;
-      hud.setAiTurnBanner(null);
-      hud.refresh(false);
+      refreshHudWithOnlineState();
     }
   }
 }
@@ -265,7 +392,12 @@ function attachEngine(newEngine: GameEngine, welcomeToast: string): void {
     minimap.render();
     processSoundAndToasts(events);
     syncSelectionHighlights();
-    hud.refresh(isAiTurnRunning);
+    refreshHudWithOnlineState();
+
+    // Live incremental sync to online peer whenever local peer acts!
+    if (p2p.isConnected() && !suppressP2PBroadcast && !isAiTurnRunning && p2p.isMyTurn(engine.activeHumanTribe)) {
+      p2p.broadcastState(engine.serialize());
+    }
   });
 
   hud.bindEngine(engine);
@@ -353,7 +485,7 @@ function syncSelectionHighlights(): void {
 }
 
 function executePendingAttack(): void {
-  if (!engine || !selectedUnitId || !pendingAttackKey || isAiTurnRunning) return;
+  if (!engine || !selectedUnitId || !pendingAttackKey || isInputLocked()) return;
   const activeUnit = engine.units.get(selectedUnitId);
   const targetKey = pendingAttackKey;
   clearPendingAttack();
@@ -371,7 +503,6 @@ function selectTile(tileKey: string, allowToggle = false): void {
   const rawUnit = engine.getUnitAt(tileKey);
   const unit = rawUnit && engine.isUnitVisibleTo(rawUnit, engine.humanTribe, visible) ? rawUnit : undefined;
 
-  // Authentic Hexonia behavior: tapping the SAME hex a 2nd time toggles between Unit <-> City/Board underneath!
   if (allowToggle && selectedTileKey === tileKey && unit) {
     if (selectionLayer === 'unit') {
       selectionLayer = 'board';
@@ -396,13 +527,12 @@ function selectTile(tileKey: string, allowToggle = false): void {
 }
 
 function handleTileClick(tileKey: string, pointerType: string): void {
-  if (!engine || hud.isModalOpen() || isAiTurnRunning) return;
+  if (!engine || hud.isModalOpen() || isInputLocked()) return;
 
   if (selectedUnitId && selectionLayer === 'unit') {
     const activeUnit = engine.units.get(selectedUnitId);
     if (activeUnit && activeUnit.ownerId === engine.humanTribe) {
       if (engine.getAttackableTiles(activeUnit).includes(tileKey)) {
-        // Touch/Pen devices: 1st tap previews combat + shows Confirm button, 2nd tap attacks!
         if (pointerType !== 'mouse' && pendingAttackKey !== tileKey) {
           const defender = engine.getUnitAt(tileKey);
           const preview = engine.previewCombat(activeUnit, tileKey);
@@ -436,7 +566,7 @@ function handleTileClick(tileKey: string, pointerType: string): void {
 }
 
 function handleTileHover(tileKey: string | null, clientX: number, clientY: number): void {
-  if (!engine || !tileKey || !selectedUnitId || hud.isModalOpen() || isAiTurnRunning) {
+  if (!engine || !tileKey || !selectedUnitId || hud.isModalOpen() || isInputLocked()) {
     hud.showCombatTooltip(null, '', 0, 0);
     return;
   }
@@ -480,7 +610,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (hud.isModalOpen() && e.key.toLowerCase() !== 't' && e.key.toLowerCase() !== 'c') return;
-  if (isAiTurnRunning) return;
+  if (isInputLocked()) return;
 
   if (e.key.toLowerCase() === 't') {
     hud.toggleTechModal();
@@ -490,7 +620,7 @@ window.addEventListener('keydown', (e) => {
     scene3d?.rotateCamera(-Math.PI / 8);
   } else if (e.key.toLowerCase() === 'e') {
     scene3d?.rotateCamera(Math.PI / 8);
-  } else if (e.key.toLowerCase() === 'z' && (!e.shiftKey)) {
+  } else if (e.key.toLowerCase() === 'z' && !e.shiftKey) {
     if (engine.canUndoMove()) {
       e.preventDefault();
       if (engine.undoLastMove()) {
@@ -502,8 +632,7 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     document.getElementById('btn-next-unit')!.click();
   } else if (e.key === 'Enter') {
-    // Don't hijack Enter if user is focused on an interactive button
-    if (document.activeElement && document.activeElement.tagName === 'BUTTON') return;
+    if (document.activeElement && (document.activeElement.tagName === 'BUTTON' || document.activeElement.tagName === 'INPUT')) return;
     const readyCount = engine.getPlayerUnits(engine.humanTribe).filter((u) => engine!.canUnitAct(u)).length;
     const now = Date.now();
     if (readyCount > 0 && now - lastEnterWarnAt > 1800) {
@@ -516,19 +645,26 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-// Initialize freestanding Blood WebAssembly kernel + preload Blender 3D chibi GLB models!
+// Check for ?room=HEX-XXXX invite parameter on page load!
+const roomParam = new URLSearchParams(window.location.search).get('room');
+if (roomParam) {
+  hud.prefillRoomCode(roomParam);
+  hud.showToast(`🌐 Room ${roomParam.toUpperCase()} detected! Click "Join Room" to connect.`);
+}
+
+// Initialize freestanding Blood WebAssembly v6.0 kernel + preload all 56 Blender 3D GLB models!
 void bloodKernel.init('./hexonia_blood.wasm');
 preloadHexoniaGlbs(() => {
   scene3d?.rebuildAll();
 });
 
-// Preview 3D map behind title screen (autoSave=false so it never overwrites saved match!)
+// Preview 3D 6-tribe world behind title screen (autoSave=false so it never overwrites saved match!)
 const previewEngine = new GameEngine(
   {
-    playerTribe: 'frelia',
+    playerTribe: 'katumba',
     mapSize: 'small',
     mapType: 'continents',
-    tribeCount: 4,
+    tribeCount: 6,
     difficulty: 'normal',
     mode: 'domination',
   },

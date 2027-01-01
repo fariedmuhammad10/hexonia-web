@@ -8,11 +8,11 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta
       name="description"
-      content="HEXONIA: Reborn — Low-Poly 3D Turn-Based 4X Strategy game featuring 4 unique tribes, dual Guardians, 5-path tech tree, naval combat, and active fog of war."
+      content="HEXONIA: Reborn v6.0 — 3D Chibi GLB Turn-Based 4X Strategy featuring 6 unique tribes, 56 Blender 3D models, Blood WASM Focus-Fire AI, and Serverless Online P2P Multiplayer."
     />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="manifest" href="./manifest.json" />
-    <title>HEXONIA: Reborn v5 — 3D Chibi GLB • Blood WASM AI • 4X Strategy</title>
+    <title>HEXONIA: Reborn v6.0 — 6 Tribes • 56 Blender 3D GLBs • Online P2P WebRTC</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -40,6 +40,10 @@
           <div class="pill stat-pill clickable blood-pill" id="btn-blood" title="Blood WebAssembly Kernel Status & Live Benchmark">
             <span class="pill-icon">🩸</span>
             <span id="hud-blood-status" class="pill-val">WASM</span>
+          </div>
+          <div class="pill stat-pill clickable p2p-pill hidden" id="btn-p2p-pill" title="Click to copy room invite link">
+            <span class="pill-icon">🌐</span>
+            <span id="hud-p2p-status" class="pill-val">P2P</span>
           </div>
         </div>
 
@@ -119,7 +123,7 @@
             <div class="brand-hex">⬡</div>
             <div>
               <h1>HEXONIA <span>REBORN</span></h1>
-              <p class="subtitle">Sculpted 3D Chibi Models • v5.0 Blood WASM Tactical AI, Pass &amp; Play Hotseat &amp; War Replay</p>
+              <p class="subtitle">v6.0 • 6 Tribes • 56 Blender 3D World &amp; Chibi GLBs • Blood WASM Focus-Fire AI • Online P2P WebRTC</p>
             </div>
           </div>
 
@@ -155,7 +159,9 @@
               <div class="seg-group" data-setting="tribeCount">
                 <button data-val="2">2</button>
                 <button data-val="3">3</button>
-                <button data-val="4" class="active">4</button>
+                <button data-val="4">4</button>
+                <button data-val="5">5</button>
+                <button data-val="6" class="active">6</button>
               </div>
             </div>
             <div class="config-group">
@@ -165,6 +171,7 @@
                 <button data-val="2">2P</button>
                 <button data-val="3">3P</button>
                 <button data-val="4">4P</button>
+                <button data-val="6">6P</button>
               </div>
             </div>
             <div class="config-group">
@@ -181,6 +188,19 @@
                 <button data-val="domination" class="active">Domination</button>
                 <button data-val="score">30-Turn Score</button>
               </div>
+            </div>
+          </div>
+
+          <div class="p2p-box">
+            <div class="p2p-header">
+              <span>🌐 ONLINE P2P MULTIPLAYER (SERVERLESS WEBRTC)</span>
+              <span id="p2p-lobby-status" class="p2p-badge">Ready</span>
+            </div>
+            <div class="p2p-row">
+              <button id="btn-p2p-host" class="btn btn-secondary" type="button">📡 Host Online Match</button>
+              <input id="p2p-code-input" class="p2p-input" type="text" placeholder="Room code (e.g. HEX-4K9P)" maxlength="10" />
+              <button id="btn-p2p-join" class="btn btn-primary" type="button">🔗 Join Room</button>
+              <button id="btn-p2p-copy" class="btn btn-secondary hidden" type="button">📋 Copy Invite</button>
             </div>
           </div>
 
@@ -241,7 +261,7 @@
             <button id="btn-close-codex" class="research-back-btn" title="Close Codex (Esc)">✕</button>
           </div>
           <div id="codex-tabs" class="codex-tabs">
-            <button class="codex-tab active" data-cat="all">All (22)</button>
+            <button class="codex-tab active" data-cat="all">All (28)</button>
             <button class="codex-tab" data-cat="core">Core Units</button>
             <button class="codex-tab" data-cat="unique">Tribe Uniques</button>
             <button class="codex-tab" data-cat="guardian">Guardians</button>

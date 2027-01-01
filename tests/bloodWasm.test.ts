@@ -17,7 +17,7 @@ describe('Blood WebAssembly kernel parity with TypeScript engine', () => {
     const mod = new WebAssembly.Module(readFileSync(wasmPath));
     expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
     expect(bloodKernel.ready).toBe(true);
-    expect(bloodKernel.versionHex).toBe('0x05000030');
+    expect(bloodKernel.versionHex).toBe('0x06000030');
     expect(bloodKernel.dist(-2, 3, 2, -1)).toBe(4);
     expect(bloodKernel.dir(0, 0, 1, 0)).toBe(0);
   });
@@ -167,5 +167,49 @@ describe('Blood WebAssembly kernel parity with TypeScript engine', () => {
     engine.switchToHumanTribe(second!, true);
     expect(engine.humanTribe).toBe(second);
     expect(engine.replayHistory.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('computes v6.0 Blood WASM multi-unit coordinated focus-fire priorities', () => {
+    const res = bloodKernel.computeFocusFire(
+      new Int32Array([20, 24]),
+      new Int32Array([20, 45]),
+      new Int32Array([9, 28]),
+      new Int32Array([1, 2]),
+      new Int32Array([20, 65]),
+      new Uint32Array([0, 3]),
+      true
+    );
+    expect(res).not.toBeNull();
+    expect(res!.bestIdx).toBe(1);
+    expect(res!.priorities[1]).toBeGreaterThan(res!.priorities[0] + 200);
+  });
+
+  it('initializes all 6 playable tribes (including Katumba and Ragnar) with unique units and guardians', () => {
+    const engine = new GameEngine(
+      {
+        playerTribe: 'katumba',
+        mapSize: 'normal',
+        mapType: 'continents',
+        tribeCount: 6,
+        difficulty: 'normal',
+        mode: 'domination',
+      },
+      undefined,
+      false,
+      6060
+    );
+    expect(engine.activeTribes).toHaveLength(6);
+    expect(engine.activeTribes).toContain('katumba');
+    expect(engine.activeTribes).toContain('ragnar');
+    expect(engine.players.katumba.techs.has('meat')).toBe(true);
+    expect(engine.players.ragnar.techs.has('gem')).toBe(true);
+    const katCap = engine.getPlayerCities('katumba')[0];
+    const ragCap = engine.getPlayerCities('ragnar')[0];
+    expect(katCap).toBeDefined();
+    expect(ragCap).toBeDefined();
+    const quetzal = engine.spawnUnit('quetzal', 'katumba', katCap.id, katCap.tileKey, false);
+    const yeti = engine.spawnUnit('frost_yeti', 'ragnar', ragCap.id, ragCap.tileKey, false);
+    expect(quetzal.maxHp).toBe(38);
+    expect(yeti.maxHp).toBe(48);
   });
 });

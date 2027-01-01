@@ -38,19 +38,21 @@ export function generateMap(
   mapType: MapType = 'continents',
   activeTribes: TribeId[] = TRIBE_LIST
 ): GeneratedMap {
-  const radius = mapSize === 'small' ? 6 : mapSize === 'normal' ? 8 : 10;
+  const tribes = activeTribes.length >= 2 ? [...activeTribes] : [...TRIBE_LIST];
+  const baseRadius = mapSize === 'small' ? 6 : mapSize === 'normal' ? 8 : 10;
+  // Ensure 5-6 tribes always have breathing room even on Small maps
+  const radius = tribes.length >= 5 && baseRadius < 7 ? 7 : baseRadius;
   let rngState = (seed || 421337) >>> 0;
   const rand = () => {
     rngState = (rngState * 1664525 + 1013904223) >>> 0;
     return rngState / 4294967296;
   };
 
-  const tribes = activeTribes.length >= 2 ? [...activeTribes] : [...TRIBE_LIST];
   const shuffledTribes = [...tribes].sort(() => rand() - 0.5);
   const tribeCount = shuffledTribes.length;
 
   // Pick well-separated capital coordinates with relaxing min-distance (never overlaps!)
-  const capDist = Math.max(3, Math.round(radius * 0.62));
+  const capDist = Math.max(3, Math.round(radius * (tribeCount >= 5 ? 0.68 : 0.62)));
   const baseAngle = rand() * Math.PI * 2;
 
   const capitalCoords: Partial<Record<TribeId, AxialCoord>> = {};
@@ -295,6 +297,18 @@ export function generateMap(
         ring1[k].terrain = 'mountain';
         ring1[k].elevation = 0.36;
         ring1[k].resource = 'gem';
+      }
+      for (let k = 2; k < Math.min(4, ring1.length); k++) {
+        if (ring1[k].terrain === 'ocean' || ring1[k].terrain === 'water') {
+          ring1[k].terrain = 'plain';
+          ring1[k].elevation = 0.1;
+        }
+      }
+    } else if (startTech === 'meat') {
+      for (let k = 0; k < Math.min(2, ring1.length); k++) {
+        ring1[k].terrain = 'forest';
+        ring1[k].elevation = 0.12;
+        ring1[k].resource = 'meat';
       }
       for (let k = 2; k < Math.min(4, ring1.length); k++) {
         if (ring1[k].terrain === 'ocean' || ring1[k].terrain === 'water') {

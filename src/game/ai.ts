@@ -64,7 +64,8 @@ export function* runAiTurnSteps(engine: GameEngine, tribeId: TribeId): Generator
   // 7. Train units in empty cities
   considerAiTraining(engine, tribeId);
 
-  // 8. Move & attack with all active units (yielding on human-visible actions for animation!)
+  // 8. Compute Blood WASM v6.0 Multi-Unit Focus-Fire priorities & move/attack with all active units!
+  const focusPriorities = buildFocusFireMap(engine, tribeId);
   const unitIds = engine.getPlayerUnits(tribeId).map((u) => u.id);
   for (const uid of unitIds) {
     if (engine.gameOver) break;
@@ -73,7 +74,7 @@ export function* runAiTurnSteps(engine: GameEngine, tribeId: TribeId): Generator
 
     const visBefore = engine.getVisibleTiles(engine.humanTribe);
     const wasVisible = engine.isUnitVisibleTo(unit, engine.humanTribe, visBefore);
-    const acted = actWithUnit(engine, unit);
+    const acted = actWithUnit(engine, unit, focusPriorities);
     if (acted) {
       const stillAlive = engine.units.get(uid);
       const visAfter = engine.getVisibleTiles(engine.humanTribe);
@@ -268,11 +269,13 @@ function considerAiTraining(engine: GameEngine, tribeId: TribeId): void {
 
   const priorityOrder: UnitTypeId[] =
     engine.turn <= 3
-      ? ['assassin', 'horseman', 'spearman', 'guard', 'warrior']
+      ? ['assassin', 'jaguar_warrior', 'horseman', 'spearman', 'guard', 'warrior']
       : [
           'paladin',
+          'berserker',
           'turtle_ship',
           'arbalist',
+          'jaguar_warrior',
           'assassin',
           'knight',
           'swordsman',
@@ -301,7 +304,82 @@ function considerAiTraining(engine: GameEngine, tribeId: TribeId): void {
   }
 }
 
-function actWithUnit(engine: GameEngine, unit: Unit): boolean {
+/** Computes Blood WASM v6.0 Multi-Unit Focus-Fire Priority Map for all visible enemies */
+function buildFocusFireMap(engine: GameEngine, tribeId: TribeId): Map<string, number> {
+  const out = new Map<string, number>();
+  if (engine.config.difficulty === 'easy') return out;
+  const visible = engine.getVisibleTiles(tribeId);
+  const enemies = Array.from(engine.units.values()).filter(
+    (u) => u.ownerId !== tribeId && engine.isUnitVisibleTo(u, tribeId, visible)
+  );
+  if (enemies.length === 0) return out;
+
+  const readyAllies = engine.getPlayerUnits(tribeId).filter((u) => !u.justTrained && !u.hasAttacked);
+  const myCities = engine.getPlayerCities(tribeId);
+
+  const n = enemies.length;
+  const hpArr = new Int32Array(n);
+  const maxHpArr = new Int32Array(n);
+  const combDmgArr = new Int32Array(n);
+  const atksArr = new Int32Array(n);
+  const valArr = new Int32Array(n);
+  const flagsArr = new Uint32Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const e = enemies[i];
+    const eDef = UNITS[e.type];
+    const eStats = engine.getEffectiveStats(e);
+    hpArr[i] = e.hp;
+    maxHpArr[i] = e.maxHp;
+
+    let combDmg = 0;
+    let atkCount = 0;
+    for (const a of readyAllies) {
+      const aStats = engine.getEffectiveStats(a);
+      const maxStrikeDist = aStats.range + (UNITS[a.type].abilities.includes('rush') ? aStats.move : 0);
+      if (hexDist(a, e) <= maxStrikeDist) {
+        const prev = engine.previewCombat(a, e.tileKey);
+        combDmg += prev ? prev.attackerDamage + prev.knockbackCrushDamage : Math.max(4, Math.round(aStats.attack * 0.85));
+        atkCount++;
+      }
+    }
+    combDmgArr[i] = combDmg;
+    atksArr[i] = atkCount;
+
+    valArr[i] = eDef.isGuardian ? 65 : eDef.tribeOnly ? 44 : eDef.cost >= 8 ? 38 : 22;
+
+    let fl = 0;
+    const eCity = engine.getCityAt(e.tileKey);
+    if ((eCity && eCity.ownerId === tribeId) || myCities.some((c) => hexDist(c, e) <= 2)) fl |= 1;
+    if (eDef.isGuardian) fl |= 2;
+    if (eCity || engine.tiles.get(e.tileKey)?.hasRuins) fl |= 4;
+    if (eStats.attack >= 14 && eStats.defense <= 10) fl |= 8;
+    flagsArr[i] = fl >>> 0;
+  }
+
+  const wasmRes = bloodKernel.computeFocusFire(
+    hpArr,
+    maxHpArr,
+    combDmgArr,
+    atksArr,
+    valArr,
+    flagsArr,
+    engine.config.difficulty === 'hard'
+  );
+  if (wasmRes) {
+    for (let i = 0; i < n; i++) {
+      out.set(enemies[i].tileKey, wasmRes.priorities[i]);
+    }
+  } else {
+    for (let i = 0; i < n; i++) {
+      const score = valArr[i] * 2 + (combDmgArr[i] >= hpArr[i] ? 135 : 30) + ((flagsArr[i] & 1) ? 50 : 0);
+      out.set(enemies[i].tileKey, score);
+    }
+  }
+  return out;
+}
+
+function actWithUnit(engine: GameEngine, unit: Unit, focusMap: Map<string, number>): boolean {
   const tribeId = unit.ownerId;
   const isEasy = engine.config.difficulty === 'easy';
   let didAct = false;
@@ -309,7 +387,7 @@ function actWithUnit(engine: GameEngine, unit: Unit): boolean {
   // If currently sieging an enemy/neutral city, hold position unless we can safely attack!
   const standingCity = engine.getCityAt(unit.tileKey);
   if (standingCity && standingCity.ownerId !== tribeId) {
-    return tryAttackBestTarget(engine, unit, false);
+    return tryAttackBestTarget(engine, unit, false, false, focusMap);
   }
 
   // Heal aura guardians support injured allies first
@@ -327,17 +405,17 @@ function actWithUnit(engine: GameEngine, unit: Unit): boolean {
 
   const def = UNITS[unit.type];
   if (!def.abilities.includes('rush')) {
-    if (tryAttackBestTarget(engine, unit, true)) {
+    if (tryAttackBestTarget(engine, unit, true, false, focusMap)) {
       tryAiRetreat(engine, unit, isEasy);
       return true;
     }
   } else {
     // Immediate kill in range first (and chain Rampage!)
-    if (tryAttackBestTarget(engine, unit, true, true)) {
+    if (tryAttackBestTarget(engine, unit, true, true, focusMap)) {
       didAct = true;
       let chain = 0;
       while (chain++ < 4 && engine.units.has(unit.id) && !unit.hasAttacked) {
-        if (!tryAttackBestTarget(engine, unit, true)) break;
+        if (!tryAttackBestTarget(engine, unit, true, false, focusMap)) break;
       }
       tryAiRetreat(engine, unit, isEasy);
       return didAct;
@@ -347,7 +425,7 @@ function actWithUnit(engine: GameEngine, unit: Unit): boolean {
   // Choose best reachable tile to move toward
   const reachable = engine.getReachableTiles(unit);
   if (reachable.length > 0) {
-    const bestMove = pickBestMoveTile(engine, unit, reachable);
+    const bestMove = pickBestMoveTile(engine, unit, reachable, focusMap);
     if (bestMove && engine.moveUnit(unit.id, bestMove)) {
       didAct = true;
     }
@@ -357,7 +435,7 @@ function actWithUnit(engine: GameEngine, unit: Unit): boolean {
   if (engine.units.has(unit.id) && !unit.hasAttacked) {
     let chain = 0;
     while (chain++ < 4 && engine.units.has(unit.id) && !unit.hasAttacked) {
-      if (!tryAttackBestTarget(engine, unit, true)) break;
+      if (!tryAttackBestTarget(engine, unit, true, false, focusMap)) break;
       didAct = true;
     }
   }
@@ -409,7 +487,8 @@ function tryAttackBestTarget(
   engine: GameEngine,
   unit: Unit,
   allowTrade: boolean,
-  killsOnly = false
+  killsOnly = false,
+  focusMap?: Map<string, number>
 ): boolean {
   const targets = engine.getAttackableTiles(unit);
   if (targets.length === 0) return false;
@@ -428,6 +507,10 @@ function tryAttackBestTarget(
     if (preview.willKill) score += 38;
     if (preview.willDie) score -= 48;
     score += (preview.splashTargets.length + preview.pierceTargets.length + preview.hellfireTargets.length) * 11;
+
+    // Blood WASM v6.0 Multi-Unit Focus-Fire Coordination bonus!
+    const focusPrio = focusMap?.get(tk) ?? 0;
+    if (focusPrio > 0) score += Math.round(focusPrio * 0.14);
 
     // Bonus for hitting an enemy currently sieging one of our cities!
     const city = engine.getCityAt(tk);
@@ -485,7 +568,12 @@ function buildEnemyThreatMap(engine: GameEngine, tribeId: TribeId, visible: Set<
   return out;
 }
 
-function pickBestMoveTile(engine: GameEngine, unit: Unit, reachable: string[]): string | null {
+function pickBestMoveTile(
+  engine: GameEngine,
+  unit: Unit,
+  reachable: string[],
+  focusMap?: Map<string, number>
+): string | null {
   const tribeId = unit.ownerId;
   const p = engine.players[tribeId];
   const stats = engine.getEffectiveStats(unit);
@@ -505,7 +593,8 @@ function pickBestMoveTile(engine: GameEngine, unit: Unit, reachable: string[]): 
   for (const u of engine.units.values()) {
     if (u.ownerId !== tribeId && engine.isUnitVisibleTo(u, tribeId, visible)) {
       visibleEnemies.push(u);
-      goals.push({ q: u.q, r: u.r, weight: 24, isEnemyUnit: true });
+      const focusBonus = Math.min(26, Math.round((focusMap?.get(u.tileKey) ?? 0) * 0.06));
+      goals.push({ q: u.q, r: u.r, weight: 24 + focusBonus, isEnemyUnit: true });
     }
   }
 

@@ -176,6 +176,19 @@ export class GameEngine {
     }
   }
 
+  /** Applies an authoritative state received over Online P2P WebRTC */
+  applyRemoteState(s: SerializedGameState): void {
+    this.config = {
+      ...s.config,
+      mapType: s.config.mapType ?? 'continents',
+      tribeCount: s.config.tribeCount ?? 4,
+      humanCount: s.config.humanCount ?? 2,
+    };
+    this.activeTribes = this.resolveActiveTribes(s.activeTribes);
+    this.hydrate(s);
+    this.emitChange();
+  }
+
   private hydrate(s: SerializedGameState): void {
     this.turn = s.turn;
     this.maxTurns = s.maxTurns;
@@ -1467,7 +1480,7 @@ export class GameEngine {
       : false;
     let healAmt = inFriendly ? 6 : 4;
     if (
-      (unit.type === 'spearman' || unit.type === 'swordsman') &&
+      (unit.type === 'spearman' || unit.type === 'swordsman' || unit.type === 'jaguar_warrior' || unit.type === 'berserker') &&
       this.players[unit.ownerId].techs.has('mineral_mastery')
     ) {
       healAmt = Math.round(healAmt * 1.5);

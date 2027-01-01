@@ -1,4 +1,4 @@
-export type TribeId = 'frelia' | 'arthunion' | 'arabis' | 'hann';
+export type TribeId = 'frelia' | 'arthunion' | 'arabis' | 'hann' | 'katumba' | 'ragnar';
 
 export type TerrainType = 'ocean' | 'water' | 'plain' | 'forest' | 'mountain';
 
@@ -72,16 +72,22 @@ export type UnitTypeId =
   | 'paladin'
   | 'assassin'
   | 'turtle_ship'
+  | 'jaguar_warrior'
+  | 'berserker'
   // Primary Guardians
   | 'stone_golem'
   | 'griffin'
   | 'ifrit'
   | 'tiger'
+  | 'quetzal'
+  | 'frost_yeti'
   // Secondary Guardians
   | 'oracle'
   | 'priest'
   | 'genie'
-  | 'priestess';
+  | 'priestess'
+  | 'shaman'
+  | 'valkyrie';
 
 export type UnitAbility =
   | 'rush'
@@ -241,7 +247,7 @@ export interface PlayerState {
 
 export type MapSize = 'small' | 'normal' | 'large';
 export type MapType = 'continents' | 'pangaea' | 'archipelago';
-export type TribeCount = 2 | 3 | 4;
+export type TribeCount = 2 | 3 | 4 | 5 | 6;
 export type Difficulty = 'easy' | 'normal' | 'hard';
 export type GameMode = 'domination' | 'score';
 
@@ -252,7 +258,7 @@ export interface GameConfig {
   mode: GameMode;
   mapType?: MapType;
   tribeCount?: TribeCount;
-  humanCount?: 1 | 2 | 3 | 4;
+  humanCount?: 1 | 2 | 3 | 4 | 5 | 6;
 }
 
 export interface ReplaySnapshot {

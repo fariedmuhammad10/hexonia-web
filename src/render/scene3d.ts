@@ -4,6 +4,7 @@ import { GameEngine } from '../game/engine';
 import { getHellfireTiles, HEX_SIZE, hexCorners, hexKey, hexNeighbors, hexToWorld } from '../game/hex';
 import { BuildingType, City, GameEvent, ResourceType, Tile, TribeId, Unit } from '../game/types';
 import { disposeGroupChildren, disposeObject3D, getBasicMat, getStdMat } from './materials';
+import { getGlbLoadProgress, instantiateGlbBuilding, instantiateGlbCity, instantiateGlbRuins } from './glbRegistry';
 import { createDetailedUnitMesh, UnitAnimParts } from './unitModels';
 
 interface FloatingText {
@@ -481,7 +482,13 @@ export class Scene3D {
   private spawnProjectile(fromKey: string, toKey: string, unitType?: string): void {
     const from = this.getUnitWorldPos(fromKey).add(new THREE.Vector3(0, 0.65, 0));
     const to = this.getUnitWorldPos(toKey).add(new THREE.Vector3(0, 0.5, 0));
-    const isArcane = unitType === 'oracle' || unitType === 'priest' || unitType === 'genie' || unitType === 'priestess';
+    const isArcane =
+      unitType === 'oracle' ||
+      unitType === 'priest' ||
+      unitType === 'genie' ||
+      unitType === 'priestess' ||
+      unitType === 'shaman' ||
+      unitType === 'quetzal';
     const isBomb =
       unitType === 'cannon' ||
       unitType === 'bomber' ||
@@ -565,7 +572,7 @@ export class Scene3D {
         this.tileGroup.add(mesh);
         this.tileMeshes.set(tile.key, mesh);
       } else {
-        const skirtColor = tile.biome === 'arabis' ? '#c29258' : '#8f6b47';
+        const skirtColor = tile.biome === 'arabis' ? '#c29258' : tile.biome === 'ragnar' ? '#7d9ab0' : tile.biome === 'katumba' ? '#6c5838' : '#8f6b47';
         const skirtH = Math.max(0.16, tileHeight - 0.12);
         const skirt = new THREE.Mesh(this.hexGeo, getStdMat(skirtColor, { rough: 0.9, metal: 0.02, flat: true }));
         skirt.scale.set(0.97, skirtH / 0.5, 0.97);
@@ -639,9 +646,10 @@ export class Scene3D {
         }
 
         const hasCity = Boolean(this.engine.getCityAt(tile.key));
+        const glbSig = getGlbLoadProgress().loaded;
         const sig = hasCity
           ? 'city'
-          : `${tile.terrain}|${tile.resource ?? ''}|${tile.building ?? ''}|${tile.hasRuins ? 1 : 0}|${tile.hasRoad ? 1 : 0}`;
+          : `${tile.terrain}|${tile.resource ?? ''}|${tile.building ?? ''}|${tile.hasRuins ? 1 : 0}|${tile.hasRoad ? 1 : 0}|g${glbSig}`;
         if (this.tilePropSignature.get(tile.key) !== sig) {
           const oldObj = this.tilePropObjects.get(tile.key);
           if (oldObj) {
@@ -810,8 +818,17 @@ export class Scene3D {
   ): void {
     if (tile.terrain === 'mountain') {
       const mGroup = new THREE.Group();
-      const bodyColor = tile.biome === 'arabis' ? '#c28f5e' : tile.biome === 'hann' ? '#6c7a76' : '#7b8794';
-      const capColor = tile.biome === 'arabis' ? '#e7c99b' : '#f1f5f9';
+      const bodyColor =
+        tile.biome === 'arabis'
+          ? '#c28f5e'
+          : tile.biome === 'hann'
+            ? '#6c7a76'
+            : tile.biome === 'katumba'
+              ? '#5d7260'
+              : tile.biome === 'ragnar'
+                ? '#7892a8'
+                : '#7b8794';
+      const capColor = tile.biome === 'arabis' ? '#e7c99b' : tile.biome === 'ragnar' ? '#e0f2fe' : '#f1f5f9';
       const bodyMat = getStdMat(bodyColor, { flat: true, rough: 0.9 });
       const capMat = getStdMat(capColor, { flat: true, rough: 0.6 });
       for (const pk of [
@@ -854,21 +871,35 @@ export class Scene3D {
     }
 
     if (tile.hasRuins) {
-      const rGroup = new THREE.Group();
-      const stoneMat = getStdMat('#e2e8f0', { flat: true, rough: 0.7 });
-      const goldMat = getStdMat('#fbbf24', { emissive: '#d97706', emissiveInt: 0.45, flat: true, metal: 0.4 });
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.48, 0.14, 6), stoneMat);
-      base.position.y = 0.07;
-      const p1 = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.55, 0.14), stoneMat);
-      p1.position.set(-0.2, 0.35, 0);
-      const p2 = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.48, 0.14), stoneMat);
-      p2.position.set(0.2, 0.31, 0);
-      const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), goldMat);
-      gem.position.set(0, 0.65, 0);
-      rGroup.add(base, p1, p2, gem);
-      anim.hovers.push({ obj: gem, baseY: 0.65, phase: tile.q * 1.3 + tile.r, amp: 0.08 });
-      rGroup.position.set(x, topY, z);
-      target.add(rGroup);
+      const glbRuins = instantiateGlbRuins();
+      if (glbRuins) {
+        glbRuins.group.position.set(x, topY, z);
+        target.add(glbRuins.group);
+        if (glbRuins.hoverGem) {
+          anim.hovers.push({
+            obj: glbRuins.hoverGem,
+            baseY: glbRuins.hoverGem.position.y,
+            phase: tile.q * 1.3 + tile.r,
+            amp: 0.08,
+          });
+        }
+      } else {
+        const rGroup = new THREE.Group();
+        const stoneMat = getStdMat('#e2e8f0', { flat: true, rough: 0.7 });
+        const goldMat = getStdMat('#fbbf24', { emissive: '#d97706', emissiveInt: 0.45, flat: true, metal: 0.4 });
+        const base = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.48, 0.14, 6), stoneMat);
+        base.position.y = 0.07;
+        const p1 = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.55, 0.14), stoneMat);
+        p1.position.set(-0.2, 0.35, 0);
+        const p2 = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.48, 0.14), stoneMat);
+        p2.position.set(0.2, 0.31, 0);
+        const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), goldMat);
+        gem.position.set(0, 0.65, 0);
+        rGroup.add(base, p1, p2, gem);
+        anim.hovers.push({ obj: gem, baseY: 0.65, phase: tile.q * 1.3 + tile.r, amp: 0.08 });
+        rGroup.position.set(x, topY, z);
+        target.add(rGroup);
+      }
     }
 
     if (tile.resource) {
@@ -922,6 +953,28 @@ export class Scene3D {
       crown.position.y = 0.48;
       crown.castShadow = true;
       g.add(crown);
+    } else if (biome === 'katumba') {
+      trunk.scale.set(1.1, 1.4, 1.1);
+      trunk.position.y = 0.2;
+      const canopy1 = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 8), getStdMat('#15803d', { rough: 0.52 }));
+      canopy1.scale.set(1.25, 0.62, 1.25);
+      canopy1.position.y = 0.44;
+      canopy1.castShadow = true;
+      const canopy2 = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), getStdMat('#10b981', { rough: 0.5 }));
+      canopy2.scale.set(1.15, 0.6, 1.15);
+      canopy2.position.set(0.06, 0.58, -0.04);
+      canopy2.castShadow = true;
+      g.add(canopy1, canopy2);
+    } else if (biome === 'ragnar') {
+      const pine1 = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.36, 7), getStdMat('#2b5f6d', { rough: 0.65, flat: true }));
+      pine1.position.y = 0.36;
+      pine1.castShadow = true;
+      const pine2 = new THREE.Mesh(new THREE.ConeGeometry(0.19, 0.3, 7), getStdMat('#387485', { rough: 0.62, flat: true }));
+      pine2.position.y = 0.54;
+      pine2.castShadow = true;
+      const snowCap = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.18, 7), getStdMat('#f1f5f9', { rough: 0.55, flat: true }));
+      snowCap.position.y = 0.68;
+      g.add(pine1, pine2, snowCap);
     } else {
       const low = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), getStdMat('#389844', { rough: 0.58 }));
       low.scale.set(1.1, 0.85, 1.1);
@@ -994,6 +1047,12 @@ export class Scene3D {
   }
 
   private createBuildingMesh(type: BuildingType, anim: TilePropAnimEntry): THREE.Group {
+    const glbBldg = instantiateGlbBuilding(type);
+    if (glbBldg) {
+      if (glbBldg.blades) anim.blades.push(glbBldg.blades);
+      return glbBldg.group;
+    }
+
     const g = new THREE.Group();
     const wood = getStdMat('#8b5a2b', { flat: true });
     const stone = getStdMat('#cbd5e1', { flat: true });
@@ -1072,6 +1131,9 @@ export class Scene3D {
   }
 
   private createCityMesh(city: City): THREE.Group {
+    const glbCity = instantiateGlbCity(city.ownerId, city.level, city.hasWall, city.isCapital);
+    if (glbCity) return glbCity;
+
     const g = new THREE.Group();
     const isNeutral = city.ownerId === null;
     const tribeColors = city.ownerId ? TRIBES[city.ownerId].colors : null;

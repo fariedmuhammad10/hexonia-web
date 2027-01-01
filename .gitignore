@@ -6,3 +6,5 @@ dist/
 
 tools/blender/renders/
 tools/blender/textures/
+__pycache__/
+*.pyc

@@ -1,15 +1,17 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { TRIBES } from '../game/data';
-import { TribeId, Unit } from '../game/types';
+import { BuildingType, TribeId, Unit } from '../game/types';
 import type { BuiltUnitMesh, UnitAnimParts } from './unitModels';
 
 const MODEL_NAMES = [
-  // Tribe Headgear Attachments
+  // 6 Tribe Headgear Attachments
   'helm_frelia',
   'helm_arthunion',
   'helm_arabis',
   'helm_hann',
+  'helm_katumba',
+  'helm_ragnar',
   // Core 10 Classes
   'warrior',
   'guard',
@@ -21,31 +23,58 @@ const MODEL_NAMES = [
   'cannon',
   'bomber',
   'admiral',
-  // 4 Tribe Unique Units
+  // 6 Tribe Unique Units
   'arbalist',
   'paladin',
   'assassin',
   'turtle_ship',
-  // 8 Guardians
+  'jaguar_warrior',
+  'berserker',
+  // 12 Guardians (6 Primary + 6 Secondary)
   'stone_golem',
   'griffin',
   'ifrit',
   'tiger',
+  'quetzal',
+  'frost_yeti',
   'oracle',
   'priest',
   'genie',
   'priestess',
+  'shaman',
+  'valkyrie',
   // 3 Sculpted Warships
   'ship_boat',
   'ship_bomber',
   'ship_admiral',
+  // 6 Tribe City Architectures + Neutral Village + City Wall (8)
+  'city_frelia',
+  'city_arthunion',
+  'city_arabis',
+  'city_hann',
+  'city_katumba',
+  'city_ragnar',
+  'city_neutral',
+  'city_wall',
+  // 10 Resource Buildings + Ancient Ruins (11)
+  'bldg_farm',
+  'bldg_windmill',
+  'bldg_mine',
+  'bldg_quarry',
+  'bldg_lumber_mill',
+  'bldg_paper_mill',
+  'bldg_camp',
+  'bldg_pasture',
+  'bldg_coral_farm',
+  'bldg_fish_farm',
+  'prop_ruins',
 ] as const;
 
 type ModelKey = (typeof MODEL_NAMES)[number];
 
 const templateCache = new Map<string, THREE.Group>();
 const tintedMatCache = new Map<string, THREE.Material>();
-let arabisFaceTex: THREE.Texture | null = null;
+const tribeFaceTex = new Map<TribeId, THREE.Texture>();
 let preloadStarted = false;
 let loadedCount = 0;
 let readyCallbacks: Array<() => void> = [];
@@ -78,14 +107,22 @@ function markSharedTree(obj: THREE.Object3D): void {
   });
 }
 
+function getTribeSkinHex(tribeId: TribeId): string {
+  if (tribeId === 'arabis') return '#dea876';
+  if (tribeId === 'katumba') return '#cc8e5c';
+  if (tribeId === 'ragnar') return '#fce0ca';
+  return '#fbd7b7';
+}
+
 function getTribeMaterial(baseMat: THREE.Material, tribeId: TribeId): THREE.Material {
   const matName = baseMat.name || '';
+  const customFace = tribeFaceTex.get(tribeId);
   if (
     matName !== 'TribePrimary' &&
     matName !== 'TribeSecondary' &&
     matName !== 'TribeAccent' &&
     matName !== 'TribeSkin' &&
-    !(matName === 'FaceHero' && tribeId === 'arabis' && arabisFaceTex)
+    !(matName === 'FaceHero' && customFace)
   ) {
     baseMat.userData.shared = true;
     return baseMat;
@@ -104,9 +141,9 @@ function getTribeMaterial(baseMat: THREE.Material, tribeId: TribeId): THREE.Mate
   } else if (matName === 'TribeAccent') {
     cloned.color.set(tribe.colors.accent);
   } else if (matName === 'TribeSkin') {
-    cloned.color.set(tribeId === 'arabis' ? '#dea876' : '#fbd7b7');
-  } else if (matName === 'FaceHero' && tribeId === 'arabis' && arabisFaceTex) {
-    cloned.map = arabisFaceTex;
+    cloned.color.set(getTribeSkinHex(tribeId));
+  } else if (matName === 'FaceHero' && customFace) {
+    cloned.map = customFace;
     cloned.needsUpdate = true;
   }
   cloned.userData.shared = true;
@@ -130,6 +167,14 @@ function cloneForTribe(key: string, tribeId: TribeId): THREE.Group | null {
       mesh.material = getTribeMaterial(mesh.material, tribeId);
     }
   });
+  return clone;
+}
+
+function cloneSharedStatic(key: string): THREE.Group | null {
+  const tpl = templateCache.get(key);
+  if (!tpl) return null;
+  const clone = tpl.clone(true);
+  markSharedTree(clone);
   return clone;
 }
 
@@ -163,18 +208,25 @@ export function preloadHexoniaGlbs(onProgressOrDone?: () => void): void {
   preloadStarted = true;
 
   const texLoader = new THREE.TextureLoader();
-  texLoader.load(
-    './models/face_arabis.png',
-    (tex) => {
-      tex.flipY = false;
-      tex.colorSpace = THREE.SRGBColorSpace;
-      arabisFaceTex = tex;
-      tintedMatCache.delete('FaceHero|arabis');
-      for (const cb of readyCallbacks) cb();
-    },
-    undefined,
-    () => {}
-  );
+  const faceMaps: Array<[TribeId, string]> = [
+    ['arabis', './models/face_arabis.png'],
+    ['katumba', './models/face_katumba.png'],
+    ['ragnar', './models/face_ragnar.png'],
+  ];
+  for (const [tid, url] of faceMaps) {
+    texLoader.load(
+      url,
+      (tex) => {
+        tex.flipY = false;
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tribeFaceTex.set(tid, tex);
+        tintedMatCache.delete(`FaceHero|${tid}`);
+        for (const cb of readyCallbacks) cb();
+      },
+      undefined,
+      () => {}
+    );
+  }
 
   const loader = new GLTFLoader();
   let pending = MODEL_NAMES.length;
@@ -192,7 +244,7 @@ export function preloadHexoniaGlbs(onProgressOrDone?: () => void): void {
         templateCache.set(name, gltf.scene);
         loadedCount++;
         pending--;
-        if (!notifiedMid && loadedCount >= 8) {
+        if (!notifiedMid && loadedCount >= 14) {
           notifiedMid = true;
           notifyAll();
         }
@@ -231,7 +283,6 @@ export function instantiateGlbUnit(unit: Unit): BuiltUnitMesh | null {
     ship.scale.setScalar(0.88);
     g.add(ship);
 
-    // Mount chibi crew unit on CREW_MOUNT if available
     const crewSocket = ship.getObjectByName('CREW_MOUNT');
     const crewKey = templateCache.has(unit.type) ? unit.type : 'warrior';
     if (crewSocket && templateCache.has(crewKey)) {
@@ -253,7 +304,6 @@ export function instantiateGlbUnit(unit: Unit): BuiltUnitMesh | null {
 
   attachTribeHelm(model, unit.ownerId);
 
-  // Subtle grounded miniature contact shadow
   const shadow = new THREE.Mesh(sharedShadowGeo, sharedShadowMat);
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = 0.015;
@@ -262,6 +312,8 @@ export function instantiateGlbUnit(unit: Unit): BuiltUnitMesh | null {
     unit.type === 'griffin' ||
     unit.type === 'ifrit' ||
     unit.type === 'tiger' ||
+    unit.type === 'quetzal' ||
+    unit.type === 'frost_yeti' ||
     unit.type === 'knight' ||
     unit.type === 'paladin' ||
     unit.type === 'horseman' ||
@@ -269,11 +321,10 @@ export function instantiateGlbUnit(unit: Unit): BuiltUnitMesh | null {
   shadow.scale.setScalar(isLarge ? 1.32 : 0.95);
   g.add(shadow);
 
-  // Heroic Hexonia tabletop miniature scale
   const scaleFactor =
-    unit.type === 'stone_golem' || unit.type === 'ifrit'
+    unit.type === 'stone_golem' || unit.type === 'ifrit' || unit.type === 'frost_yeti'
       ? 1.05
-      : unit.type === 'griffin' || unit.type === 'tiger'
+      : unit.type === 'griffin' || unit.type === 'tiger' || unit.type === 'quetzal'
       ? 1.02
       : isLarge
       ? 1.04
@@ -290,10 +341,13 @@ export function instantiateGlbUnit(unit: Unit): BuiltUnitMesh | null {
   const isHovering =
     unit.type === 'griffin' ||
     unit.type === 'ifrit' ||
+    unit.type === 'quetzal' ||
     unit.type === 'genie' ||
     unit.type === 'oracle' ||
     unit.type === 'priest' ||
-    unit.type === 'priestess';
+    unit.type === 'priestess' ||
+    unit.type === 'shaman' ||
+    unit.type === 'valkyrie';
 
   const anim: UnitAnimParts = {
     bobTarget,
@@ -306,4 +360,65 @@ export function instantiateGlbUnit(unit: Unit): BuiltUnitMesh | null {
   };
 
   return { group: g, anim };
+}
+
+/** Instantiates a sculpted Blender 3D Tribe City (or Neutral Village) + optional City Wall & Capital Flag */
+export function instantiateGlbCity(
+  ownerId: TribeId | null,
+  level: number,
+  hasWall: boolean,
+  isCapital: boolean
+): THREE.Group | null {
+  const key = ownerId ? `city_${ownerId}` : 'city_neutral';
+  const cityModel = ownerId ? cloneForTribe(key, ownerId) : cloneSharedStatic(key);
+  if (!cityModel) return null;
+
+  const g = new THREE.Group();
+  // Level scaling makes cities grow visibly grander from Level 1 -> Level 6!
+  const xzScale = ownerId ? 0.96 + Math.min(level - 1, 5) * 0.05 : 0.98;
+  const yScale = ownerId ? 0.95 + Math.min(level - 1, 5) * 0.14 : 0.98;
+  cityModel.scale.set(xzScale, yScale, xzScale);
+  g.add(cityModel);
+
+  if (ownerId && hasWall) {
+    const wall = cloneSharedStatic('city_wall');
+    if (wall) {
+      wall.scale.setScalar(1.02);
+      g.add(wall);
+    }
+  }
+
+  if (ownerId && isCapital) {
+    const accentColor = TRIBES[ownerId].colors.accent;
+    const poleMat = new THREE.MeshStandardMaterial({ color: accentColor, metalness: 0.45, roughness: 0.3 });
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.46, 6), poleMat);
+    const topY = 0.88 * yScale;
+    pole.position.set(-0.06, topY + 0.22, 0.06);
+    const flag = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.13, 0.03), poleMat);
+    flag.position.set(0.06, topY + 0.38, 0.06);
+    g.add(pole, flag);
+  }
+
+  return g;
+}
+
+/** Instantiates a sculpted Blender 3D Resource Building and returns optional spinning blade pivot */
+export function instantiateGlbBuilding(
+  bType: BuildingType
+): { group: THREE.Group; blades?: THREE.Object3D } | null {
+  const key = `bldg_${bType}`;
+  const model = cloneSharedStatic(key);
+  if (!model) return null;
+  model.scale.setScalar(1.06);
+  const blades = model.getObjectByName('WindmillBlades') ?? undefined;
+  return { group: model, blades };
+}
+
+/** Instantiates sculpted Blender 3D Ancient Ruins and returns levitating HoverGem pivot */
+export function instantiateGlbRuins(): { group: THREE.Group; hoverGem?: THREE.Object3D } | null {
+  const model = cloneSharedStatic('prop_ruins');
+  if (!model) return null;
+  model.scale.setScalar(1.02);
+  const hoverGem = model.getObjectByName('HoverGem') ?? undefined;
+  return { group: model, hoverGem };
 }

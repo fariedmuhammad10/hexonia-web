@@ -4,6 +4,7 @@ import { GameEngine } from '../game/engine';
 import { hexToWorld } from '../game/hex';
 import { sound } from '../game/sound';
 import { getGlbLoadProgress } from '../render/glbRegistry';
+import { P2PStatus } from '../net/p2pMultiplayer';
 import {
   BuildingType,
   CombatPreview,
@@ -20,6 +21,9 @@ import {
 
 export interface HudCallbacks {
   onStartGame: (config: GameConfig) => void;
+  onHostOnline: (config: GameConfig) => void;
+  onJoinOnline: (roomCode: string) => void;
+  onCopyInvite: () => void;
   onContinueSave: () => void;
   onResumeActive: () => void;
   onEndTurn: () => void;
@@ -56,7 +60,7 @@ export class HudController {
     playerTribe: 'frelia',
     mapSize: 'normal',
     mapType: 'continents',
-    tribeCount: 4,
+    tribeCount: 6,
     humanCount: 1,
     difficulty: 'normal',
     mode: 'domination',
@@ -225,13 +229,40 @@ export class HudController {
     this.techDetailOverlay.classList.add('hidden');
   }
 
-  setAiTurnBanner(tribeId: TribeId | null): void {
-    if (!tribeId) {
+  setP2PStatus(status: P2PStatus): void {
+    const lobbyBadge = document.getElementById('p2p-lobby-status');
+    const copyBtn = document.getElementById('btn-p2p-copy');
+    const pill = document.getElementById('btn-p2p-pill');
+    const pillText = document.getElementById('hud-p2p-status');
+
+    if (lobbyBadge) lobbyBadge.textContent = status.statusText;
+    if (copyBtn) copyBtn.classList.toggle('hidden', status.role !== 'host' || !status.roomCode);
+    if (pill && pillText) {
+      if (status.role === 'none') {
+        pill.classList.add('hidden');
+      } else {
+        pill.classList.remove('hidden');
+        pillText.textContent = status.connected ? `${status.roomCode} ✓` : `${status.roomCode} ⏳`;
+      }
+    }
+  }
+
+  prefillRoomCode(code: string): void {
+    const inp = document.getElementById('p2p-code-input') as HTMLInputElement | null;
+    if (inp) inp.value = code.toUpperCase();
+  }
+
+  setAiTurnBanner(tribeId: TribeId | null, customText?: string): void {
+    if (!tribeId && !customText) {
       this.aiTurnBanner.classList.add('hidden');
       return;
     }
-    const t = TRIBES[tribeId];
-    this.aiTurnText.innerHTML = `<span class="lb-dot" style="background:${t.colors.primary}"></span>⚔️ ${t.name}'s Turn...`;
+    if (customText) {
+      this.aiTurnText.innerHTML = customText;
+    } else if (tribeId) {
+      const t = TRIBES[tribeId];
+      this.aiTurnText.innerHTML = `<span class="lb-dot" style="background:${t.colors.primary}"></span>⚔️ ${t.name}'s Turn...`;
+    }
     this.aiTurnBanner.classList.remove('hidden');
   }
 
@@ -279,7 +310,7 @@ export class HudController {
           if (setting === 'mapSize') this.setupConfig.mapSize = val as MapSize;
           if (setting === 'mapType') this.setupConfig.mapType = val as MapType;
           if (setting === 'tribeCount') this.setupConfig.tribeCount = Number(val) as TribeCount;
-          if (setting === 'humanCount') this.setupConfig.humanCount = Number(val) as 1 | 2 | 3 | 4;
+          if (setting === 'humanCount') this.setupConfig.humanCount = Number(val) as 1 | 2 | 3 | 4 | 5 | 6;
           if (setting === 'difficulty') this.setupConfig.difficulty = val as Difficulty;
           if (setting === 'mode') this.setupConfig.mode = val as GameMode;
         });
@@ -302,6 +333,33 @@ export class HudController {
       sound.levelUp();
       this.enterGameUi();
       this.callbacks.onStartGame({ ...this.setupConfig });
+    });
+
+    document.getElementById('btn-p2p-host')?.addEventListener('click', () => {
+      sound.levelUp();
+      this.enterGameUi();
+      this.callbacks.onHostOnline({ ...this.setupConfig, humanCount: 2 });
+    });
+
+    document.getElementById('btn-p2p-join')?.addEventListener('click', () => {
+      const inp = document.getElementById('p2p-code-input') as HTMLInputElement | null;
+      const code = inp?.value.trim() || '';
+      if (!code) {
+        this.showToast('Enter a room code (e.g. HEX-4K9P) to join!');
+        return;
+      }
+      sound.click();
+      this.callbacks.onJoinOnline(code);
+    });
+
+    document.getElementById('btn-p2p-copy')?.addEventListener('click', () => {
+      sound.click();
+      this.callbacks.onCopyInvite();
+    });
+
+    document.getElementById('btn-p2p-pill')?.addEventListener('click', () => {
+      sound.click();
+      this.callbacks.onCopyInvite();
     });
 
     document.getElementById('btn-play-again')!.addEventListener('click', () => {
@@ -356,7 +414,7 @@ export class HudController {
     });
   }
 
-  private enterGameUi(): void {
+  enterGameUi(): void {
     this.startScreen.classList.add('hidden');
     this.gameoverModal.classList.add('hidden');
     this.topHud.classList.remove('hidden');
@@ -605,7 +663,7 @@ export class HudController {
     document.getElementById('btn-cancel-atk')!.addEventListener('click', () => this.callbacks.onCancelAttack());
   }
 
-  refresh(isAiBusy = false): void {
+  refresh(isAiBusy = false, busyReason?: string): void {
     if (!this.engine) return;
     const hp = this.engine.humanPlayer;
     const tribe = TRIBES[this.engine.humanTribe];
@@ -629,7 +687,7 @@ export class HudController {
     endBtn.disabled = isAiBusy;
     const readySub = document.getElementById('ready-count')!;
     if (isAiBusy) {
-      readySub.textContent = 'Enemy turn...';
+      readySub.textContent = busyReason || 'Enemy turn...';
       endBtn.classList.remove('all-done');
     } else if (readyUnits.length === 0) {
       readySub.textContent = 'All units acted';
