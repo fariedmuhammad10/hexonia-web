@@ -1032,7 +1032,11 @@ export class HudController {
         <div class="insp-title">
           <span>⬡ ${terrainLabel}</span>
           <span class="chip">${defBonus}</span>
-          ${ownerCity ? `<span class="chip">${ownerCity.name} Territory</span>` : '<span class="chip">Wilderness</span>'}
+          ${
+            ownerCity
+              ? `<span class="chip" style="border-color:#facc15;background:rgba(250,204,21,0.16);color:#fef08a;font-weight:800">🏰 ${ownerCity.isCapital ? '★ ' : ''}${ownerCity.name} (Lv ${ownerCity.level} • Dev ${ownerCity.devPoints}/${ownerCity.devNeeded})</span>`
+              : '<span class="chip">Wilderness</span>'
+          }
         </div>
         ${tabsHtml}
       </div>

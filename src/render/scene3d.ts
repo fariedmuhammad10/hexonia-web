@@ -1273,6 +1273,8 @@ export class Scene3D {
       [1, 2],
     ];
 
+    const internalDashMat = getBasicMat('#fef9c3', { transparent: true, opacity: 0.9 });
+
     for (const tile of this.engine.tiles.values()) {
       if (!tile.ownerCityId || !explored.has(tile.key)) continue;
       const city = this.engine.cities.get(tile.ownerCityId);
@@ -1288,17 +1290,37 @@ export class Scene3D {
       for (let d = 0; d < 6; d++) {
         const nk = hexKey(neighbors[d].q, neighbors[d].r);
         const nt = this.engine.getTile(nk);
-        const nOwner = nt?.ownerCityId ? this.engine.cities.get(nt.ownerCityId)?.ownerId : null;
-        if (nOwner === owner) continue;
+        const nCity = nt?.ownerCityId ? this.engine.cities.get(nt.ownerCityId) : null;
+        const nOwner = nCity?.ownerId ?? null;
 
         const [c1, c2] = dirToEdge[d];
         const p1 = corners[c1];
         const p2 = corners[c2];
         const dx = p2.x - p1.x;
         const dz = p2.z - p1.z;
-        const bar = new THREE.Mesh(new THREE.BoxGeometry(Math.hypot(dx, dz), 0.06, 0.09), mat);
+        const edgeLen = Math.hypot(dx, dz);
+        const yaw = -Math.atan2(dz, dx);
+
+        if (nOwner === owner) {
+          // Internal border between two DIFFERENT cities belonging to the SAME tribe (Kota A vs Kota B)!
+          if (nt && nt.ownerCityId && nt.ownerCityId !== tile.ownerCityId && tile.key < nk) {
+            const borderY = Math.max(topY, this.tileTopY(nt) + 0.03) + 0.015;
+            // Draw 3 crisp dashed cream-gold segments along the shared hex edge
+            const dashLen = edgeLen * 0.22;
+            for (const frac of [0.2, 0.5, 0.8]) {
+              const dash = new THREE.Mesh(new THREE.BoxGeometry(dashLen, 0.055, 0.065), internalDashMat);
+              dash.position.set(p1.x + dx * frac, borderY, p1.z + dz * frac);
+              dash.rotation.y = yaw;
+              this.borderGroup.add(dash);
+            }
+          }
+          continue;
+        }
+
+        // Outer empire border (between this tribe and wilderness / rival tribe)
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(edgeLen, 0.065, 0.095), mat);
         bar.position.set((p1.x + p2.x) / 2, topY, (p1.z + p2.z) / 2);
-        bar.rotation.y = -Math.atan2(dz, dx);
+        bar.rotation.y = yaw;
         this.borderGroup.add(bar);
       }
     }
@@ -1440,6 +1462,66 @@ export class Scene3D {
       });
     }
     if (this.selectedTileKey) {
+      // Highlight the FULL territory of the owning city whenever you click a city or owned resource tile!
+      const selTile = this.engine.getTile(this.selectedTileKey);
+      const selCityId = selTile?.ownerCityId ?? null;
+      const selCity = selCityId ? this.engine.cities.get(selCityId) : null;
+      const isShowingMoveRange = this.reachableKeys.length > 0 || this.attackableKeys.length > 0;
+
+      if (selCity && selCity.ownerId && !isShowingMoveRange) {
+        const explored = this.engine.humanPlayer.explored;
+        const dirToEdge: Array<[number, number]> = [
+          [0, 1],
+          [5, 0],
+          [4, 5],
+          [3, 4],
+          [2, 3],
+          [1, 2],
+        ];
+        const cityGlowColor = '#fde047';
+        const perimeterMat = getBasicMat('#fef08a', {
+          transparent: true,
+          opacity: 0.96,
+          depthTest: false,
+          depthWrite: false,
+        });
+
+        for (const t of this.engine.tiles.values()) {
+          if (t.ownerCityId !== selCity.id || !explored.has(t.key)) continue;
+          // Soft warm floor tint across every hex owned by this specific city
+          if (t.key !== this.selectedTileKey) {
+            addHexLayer(t.key, {
+              ringColor: cityGlowColor,
+              ringOpacity: t.key === selCity.tileKey ? 0.9 : 0.22,
+              fillColor: cityGlowColor,
+              fillOpacity: t.key === selCity.tileKey ? 0.22 : 0.13,
+              scale: 0.97,
+              order: 7,
+            });
+          }
+          // Bright continuous outer glowing perimeter ONLY around this city's exact boundary!
+          const { x, z } = hexToWorld(t.q, t.r);
+          const topY = this.tileTopY(t) + 0.065;
+          const corners = hexCorners(x, z, HEX_SIZE * 0.95);
+          const neighbors = hexNeighbors(t);
+          for (let d = 0; d < 6; d++) {
+            const nk = hexKey(neighbors[d].q, neighbors[d].r);
+            const nt = this.engine.getTile(nk);
+            if (nt && nt.ownerCityId === selCity.id) continue;
+            const [c1, c2] = dirToEdge[d];
+            const p1 = corners[c1];
+            const p2 = corners[c2];
+            const dx = p2.x - p1.x;
+            const dz = p2.z - p1.z;
+            const edgeBar = new THREE.Mesh(new THREE.BoxGeometry(Math.hypot(dx, dz) * 1.03, 0.075, 0.105), perimeterMat);
+            edgeBar.renderOrder = 14;
+            edgeBar.position.set((p1.x + p2.x) / 2, topY, (p1.z + p2.z) / 2);
+            edgeBar.rotation.y = -Math.atan2(dz, dx);
+            this.highlightGroup.add(edgeBar);
+          }
+        }
+      }
+
       addHexLayer(this.selectedTileKey, {
         ringColor: '#fde047',
         ringOpacity: 1.0,
