@@ -157,6 +157,9 @@ export class Scene3D {
   // Shared reusable geometries (never disposed until Scene3D.dispose!)
   private hexGeo: THREE.CylinderGeometry;
   private ringGeo: THREE.RingGeometry;
+  private hexFillGeo: THREE.CircleGeometry;
+  private dotGeo: THREE.CircleGeometry;
+  private selectedPulseMeshes: THREE.Mesh[] = [];
   private shroudHexGeo: THREE.CylinderGeometry;
   private foamGeo: THREE.RingGeometry;
   private particleGeo: THREE.BoxGeometry;
@@ -187,9 +190,17 @@ export class Scene3D {
 
     this.hexGeo = new THREE.CylinderGeometry(HEX_SIZE * 0.96, HEX_SIZE * 0.98, 0.5, 6);
     this.hexGeo.userData.shared = true;
-    this.ringGeo = new THREE.RingGeometry(HEX_SIZE * 0.72, HEX_SIZE * 0.92, 6);
+    this.ringGeo = new THREE.RingGeometry(HEX_SIZE * 0.76, HEX_SIZE * 0.96, 6);
     this.ringGeo.rotateX(-Math.PI / 2);
+    this.ringGeo.rotateY(Math.PI / 6);
     this.ringGeo.userData.shared = true;
+    this.hexFillGeo = new THREE.CircleGeometry(HEX_SIZE * 0.93, 6);
+    this.hexFillGeo.rotateX(-Math.PI / 2);
+    this.hexFillGeo.rotateY(Math.PI / 6);
+    this.hexFillGeo.userData.shared = true;
+    this.dotGeo = new THREE.CircleGeometry(HEX_SIZE * 0.22, 16);
+    this.dotGeo.rotateX(-Math.PI / 2);
+    this.dotGeo.userData.shared = true;
     this.shroudHexGeo = new THREE.CylinderGeometry(HEX_SIZE * 0.99, HEX_SIZE * 0.99, 0.03, 6);
     this.shroudHexGeo.userData.shared = true;
     this.foamGeo = new THREE.RingGeometry(HEX_SIZE * 0.96, HEX_SIZE * 1.12, 6);
@@ -714,6 +725,7 @@ export class Scene3D {
       const topY = this.tileTopY(tile);
       const cityMesh = this.createCityMesh(city);
       cityMesh.position.set(x, topY, z);
+      cityMesh.userData.tileKey = city.tileKey;
       this.cityGroup.add(cityMesh);
       this.createCityLabel(city);
     }
@@ -724,6 +736,8 @@ export class Scene3D {
       const built = createDetailedUnitMesh(unit);
       built.group.position.copy(pos);
       built.group.rotation.y = this.unitFacings.get(unit.id) ?? Math.PI * 0.16;
+      built.group.userData.tileKey = unit.tileKey;
+      built.group.userData.unitId = unit.id;
       this.unitGroup.add(built.group);
       this.unitMeshes.set(unit.id, built.group);
       this.unitAnims.push(built.anim);
@@ -816,7 +830,7 @@ export class Scene3D {
     topY: number,
     z: number
   ): void {
-    if (tile.terrain === 'mountain') {
+    if (tile.terrain === 'mountain' && tile.building !== 'mine' && tile.building !== 'quarry') {
       const mGroup = new THREE.Group();
       const bodyColor =
         tile.biome === 'arabis'
@@ -1290,37 +1304,161 @@ export class Scene3D {
     }
   }
 
-  /** Uses cached shared materials & ringGeo -> ZERO GPU allocations on mouse hover! */
+  /** Uses cached shared materials & pre-aligned flat hex geometries -> ZERO GPU allocations on mouse hover! */
   private rebuildHighlights(): void {
     disposeGroupChildren(this.highlightGroup);
+    this.selectedPulseMeshes = [];
 
-    const addRing = (tileKey: string, color: string, opacity = 0.9, scale = 1, order = 10) => {
+    const addHexLayer = (
+      tileKey: string,
+      opts: {
+        ringColor: string;
+        ringOpacity: number;
+        fillColor?: string;
+        fillOpacity?: number;
+        dotColor?: string;
+        scale?: number;
+        order?: number;
+        pulse?: boolean;
+      }
+    ) => {
       const tile = this.engine.getTile(tileKey);
       if (!tile) return;
       const { x, z } = hexToWorld(tile.q, tile.r);
-      const mat = getBasicMat(color, {
+      const baseY = this.tileTopY(tile) + 0.035;
+      const order = opts.order ?? 10;
+      const scale = opts.scale ?? 1.0;
+
+      if (opts.fillColor && opts.fillOpacity) {
+        const fillMat = getBasicMat(opts.fillColor, {
+          transparent: true,
+          opacity: opts.fillOpacity,
+          side: THREE.DoubleSide,
+          depthTest: true,
+          depthWrite: false,
+        });
+        const fill = new THREE.Mesh(this.hexFillGeo, fillMat);
+        fill.renderOrder = order;
+        fill.position.set(x, baseY, z);
+        fill.scale.setScalar(scale);
+        this.highlightGroup.add(fill);
+      }
+
+      const ringMat = getBasicMat(opts.ringColor, {
         transparent: true,
-        opacity,
+        opacity: opts.ringOpacity,
         side: THREE.DoubleSide,
-        depthTest: false,
+        depthTest: true,
+        depthWrite: false,
       });
-      const ring = new THREE.Mesh(this.ringGeo, mat);
-      ring.renderOrder = order;
-      ring.rotation.z = Math.PI / 6;
-      ring.position.set(x, this.tileTopY(tile) + 0.06, z);
+      const ring = new THREE.Mesh(this.ringGeo, ringMat);
+      ring.renderOrder = order + 1;
+      ring.position.set(x, baseY + 0.015, z);
       ring.scale.setScalar(scale);
       this.highlightGroup.add(ring);
+      if (opts.pulse) this.selectedPulseMeshes.push(ring);
+
+      // Soft x-ray outer rim on selected/attackable hexes so border stays readable behind tall trees/mountains
+      if (opts.pulse) {
+        const xrayMat = getBasicMat(opts.ringColor, {
+          transparent: true,
+          opacity: 0.36,
+          side: THREE.DoubleSide,
+          depthTest: false,
+          depthWrite: false,
+        });
+        const xray = new THREE.Mesh(this.ringGeo, xrayMat);
+        xray.renderOrder = order + 2;
+        xray.position.set(x, baseY + 0.02, z);
+        xray.scale.setScalar(scale);
+        this.highlightGroup.add(xray);
+        this.selectedPulseMeshes.push(xray);
+      }
+
+      if (opts.dotColor) {
+        const dotMat = getBasicMat(opts.dotColor, {
+          transparent: true,
+          opacity: 0.92,
+          side: THREE.DoubleSide,
+          depthTest: true,
+          depthWrite: false,
+        });
+        const dot = new THREE.Mesh(this.dotGeo, dotMat);
+        dot.renderOrder = order + 2;
+        dot.position.set(x, baseY + 0.02, z);
+        this.highlightGroup.add(dot);
+      }
     };
 
-    for (const rk of this.reachableKeys) addRing(rk, '#22d3ee', 0.88, 0.95);
-    for (const ak of this.attackableKeys) addRing(ak, '#ef4444', 0.95, 1.0);
-    if (this.confirmTargetKey) {
-      addRing(this.confirmTargetKey, '#facc15', 1.0, 1.08, 12);
-      addRing(this.confirmTargetKey, '#ef4444', 0.95, 0.86, 12);
+    // Subtle glowing ready-unit ground ring under every friendly unit that can still act this turn!
+    const visible = this.engine.getVisibleTiles(this.engine.humanTribe);
+    for (const u of this.engine.getPlayerUnits(this.engine.humanTribe)) {
+      if (u.tileKey === this.selectedTileKey) continue;
+      if (!this.engine.canUnitAct(u)) continue;
+      if (!visible.has(u.tileKey)) continue;
+      addHexLayer(u.tileKey, {
+        ringColor: '#38bdf8',
+        ringOpacity: 0.55,
+        fillColor: '#38bdf8',
+        fillOpacity: 0.1,
+        scale: 0.94,
+        order: 8,
+      });
     }
-    if (this.selectedTileKey) addRing(this.selectedTileKey, '#fde047', 1.0, 1.02, 11);
+
+    for (const rk of this.reachableKeys) {
+      addHexLayer(rk, {
+        ringColor: '#22d3ee',
+        ringOpacity: 0.95,
+        fillColor: '#06b6d4',
+        fillOpacity: 0.28,
+        dotColor: '#a5f3fc',
+        scale: 0.96,
+        order: 10,
+      });
+    }
+    for (const ak of this.attackableKeys) {
+      addHexLayer(ak, {
+        ringColor: '#ef4444',
+        ringOpacity: 0.98,
+        fillColor: '#dc2626',
+        fillOpacity: 0.36,
+        scale: 1.0,
+        order: 11,
+        pulse: true,
+      });
+    }
+    if (this.confirmTargetKey) {
+      addHexLayer(this.confirmTargetKey, {
+        ringColor: '#facc15',
+        ringOpacity: 1.0,
+        fillColor: '#ef4444',
+        fillOpacity: 0.44,
+        scale: 1.06,
+        order: 14,
+        pulse: true,
+      });
+    }
+    if (this.selectedTileKey) {
+      addHexLayer(this.selectedTileKey, {
+        ringColor: '#fde047',
+        ringOpacity: 1.0,
+        fillColor: '#facc15',
+        fillOpacity: 0.32,
+        scale: 1.02,
+        order: 13,
+        pulse: true,
+      });
+    }
     if (this.hoveredTileKey && this.hoveredTileKey !== this.selectedTileKey) {
-      addRing(this.hoveredTileKey, '#ffffff', 0.45, 0.98, 9);
+      addHexLayer(this.hoveredTileKey, {
+        ringColor: '#ffffff',
+        ringOpacity: 0.65,
+        fillColor: '#ffffff',
+        fillOpacity: 0.12,
+        scale: 0.98,
+        order: 9,
+      });
     }
   }
 
@@ -1374,6 +1512,11 @@ export class Scene3D {
         <div class="unit-hp-bar"><div class="unit-hp-fill" style="width:${hpPct}%;background:${hpPct > 40 ? '#4ade80' : '#f87171'}"></div></div>
       </div>
     `;
+    el.addEventListener('pointerdown', (e) => e.stopPropagation());
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onTileClickCb(unit.tileKey, 'mouse');
+    });
     this.labelLayer.appendChild(el);
     this.unitLabels.set(unit.id, el);
   }
@@ -1445,7 +1588,7 @@ export class Scene3D {
   }
 
   private clampDesiredTarget(): void {
-    const maxPan = this.engine.radius * HEX_SIZE * 1.45;
+    const maxPan = this.engine.radius * HEX_SIZE * 2.1;
     this.desiredTarget.x = Math.max(-maxPan, Math.min(maxPan, this.desiredTarget.x));
     this.desiredTarget.z = Math.max(-maxPan, Math.min(maxPan, this.desiredTarget.z));
   }
@@ -1598,13 +1741,47 @@ export class Scene3D {
     );
   }
 
+  private findTileKeyOnAncestor(obj: THREE.Object3D | null): string | null {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      const tk = (cur.userData as { tileKey?: string } | undefined)?.tileKey;
+      if (tk) return tk;
+      cur = cur.parent;
+    }
+    return null;
+  }
+
   private pickTile(clientX: number, clientY: number): string | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
-    const hits = this.raycaster.intersectObjects(this.tileGroup.children, false);
-    if (hits.length > 0) return (hits[0].object.userData as { tileKey: string }).tileKey ?? null;
+
+    const tileHits = this.raycaster.intersectObjects(this.tileGroup.children, false);
+    const hitTileKey = tileHits.length > 0 ? ((tileHits[0].object.userData as { tileKey?: string }).tileKey ?? null) : null;
+
+    // Direct 3D character mesh hit-testing! Fixes clicking characters at the edge of the screen or on tall terrain
+    const unitHits = this.raycaster.intersectObjects(this.unitGroup.children, true);
+    const hitUnitTileKey = unitHits.length > 0 ? this.findTileKeyOnAncestor(unitHits[0].object) : null;
+
+    if (hitUnitTileKey) {
+      // If clicking directly on an attackable enemy mesh, always prioritize targeting them!
+      if (this.attackableKeys.includes(hitUnitTileKey)) return hitUnitTileKey;
+      // If user is trying to move a selected unit onto a reachable hex that's behind a foreground unit, let tile win only if it's reachable
+      if (hitTileKey && hitTileKey !== hitUnitTileKey && this.reachableKeys.includes(hitTileKey)) {
+        return hitTileKey;
+      }
+      return hitUnitTileKey;
+    }
+
+    if (hitTileKey) return hitTileKey;
+
+    // Fallback: clicking tall city spires at the top edge of the viewport still selects that city!
+    const cityHits = this.raycaster.intersectObjects(this.cityGroup.children, true);
+    if (cityHits.length > 0) {
+      return this.findTileKeyOnAncestor(cityHits[0].object);
+    }
+
     return null;
   }
 
@@ -1715,6 +1892,14 @@ export class Scene3D {
         const baseY = ua.bobTarget.userData.baseY ?? ua.bobTarget.position.y;
         ua.bobTarget.userData.baseY = baseY;
         ua.bobTarget.position.y = baseY + Math.sin(t * 2.8 + ua.phase) * ua.bobAmp;
+      }
+    }
+
+    // Gentle breathing pulse on selected & attackable hex highlights
+    if (this.selectedPulseMeshes.length > 0) {
+      const pulse = 1.0 + Math.sin(t * 5.2) * 0.045;
+      for (const m of this.selectedPulseMeshes) {
+        m.scale.setScalar(pulse);
       }
     }
 
@@ -1874,6 +2059,8 @@ export class Scene3D {
     disposeGroupChildren(this.worldGroup);
     this.hexGeo.dispose();
     this.ringGeo.dispose();
+    this.hexFillGeo.dispose();
+    this.dotGeo.dispose();
     this.shroudHexGeo.dispose();
     this.foamGeo.dispose();
     this.particleGeo.dispose();

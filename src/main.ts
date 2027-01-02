@@ -198,8 +198,10 @@ const hud = new HudController({
       hud.showToast('All units have finished acting this turn!');
       return;
     }
-    const target = ready[cycleIndex % ready.length];
-    cycleIndex++;
+    const curIdx = selectedUnitId ? ready.findIndex((u) => u.id === selectedUnitId) : -1;
+    const nextIdx = curIdx >= 0 ? (curIdx + 1) % ready.length : cycleIndex % ready.length;
+    const target = ready[nextIdx];
+    cycleIndex = nextIdx + 1;
     selectTile(target.tileKey);
     scene3d.focusOnTile(target.tileKey);
   },
@@ -628,7 +630,8 @@ window.addEventListener('keydown', (e) => {
         clearPendingAttack();
       }
     }
-  } else if (e.key === 'Tab') {
+  } else if (e.key === 'Tab' || e.key.toLowerCase() === 'n') {
+    if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
     e.preventDefault();
     document.getElementById('btn-next-unit')!.click();
   } else if (e.key === 'Enter') {

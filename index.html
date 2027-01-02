@@ -49,7 +49,7 @@
 
         <div class="hud-right">
           <button id="btn-tech" class="btn btn-primary">📚 Tech <kbd>T</kbd></button>
-          <button id="btn-next-unit" class="btn btn-secondary" title="Cycle ready unit (Tab)">🧭 Next</button>
+          <button id="btn-next-unit" class="btn btn-secondary" title="Cycle ready unit (Tab / N)">🧭 Next <span id="top-ready-badge"></span></button>
           <button id="btn-undo" class="btn btn-secondary" title="Undo last move (Z)" disabled>↩ Undo</button>
           <button id="btn-mobile-tools" class="btn btn-icon mobile-only" title="More Controls">☰</button>
           <div id="hud-tools-group" class="hud-tools-group">
@@ -109,10 +109,16 @@
           <div class="minimap-shell" title="Click or drag to jump camera">
             <canvas id="minimap-canvas" width="164" height="164"></canvas>
           </div>
-          <button id="btn-end-turn" class="btn-end-turn">
-            <span class="end-turn-title">END TURN</span>
-            <span id="ready-count" class="end-turn-sub">2 units ready</span>
-          </button>
+          <div class="turn-action-stack">
+            <button id="btn-next-unit-dock" class="btn-next-dock" title="Jump to next character that hasn't moved yet (Tab or N)">
+              <span class="next-dock-title">🧭 NEXT UNIT</span>
+              <span id="dock-ready-sub" class="next-dock-sub">2 ready [N]</span>
+            </button>
+            <button id="btn-end-turn" class="btn-end-turn">
+              <span class="end-turn-title">END TURN</span>
+              <span id="ready-count" class="end-turn-sub">2 units ready</span>
+            </button>
+          </div>
         </div>
       </footer>
 

@@ -433,6 +433,10 @@ export class HudController {
       sound.click();
       this.callbacks.onCycleReadyUnit();
     });
+    document.getElementById('btn-next-unit-dock')?.addEventListener('click', () => {
+      sound.click();
+      this.callbacks.onCycleReadyUnit();
+    });
     document.getElementById('btn-undo')!.addEventListener('click', () => {
       this.callbacks.onUndoMove();
     });
@@ -686,6 +690,25 @@ export class HudController {
     const endBtn = document.getElementById('btn-end-turn') as HTMLButtonElement;
     endBtn.disabled = isAiBusy;
     const readySub = document.getElementById('ready-count')!;
+    const dockNextBtn = document.getElementById('btn-next-unit-dock') as HTMLButtonElement | null;
+    const dockNextSub = document.getElementById('dock-ready-sub');
+    const topNextBadge = document.getElementById('top-ready-badge');
+    if (topNextBadge) {
+      topNextBadge.textContent = !isAiBusy && readyUnits.length > 0 ? `(${readyUnits.length})` : '';
+    }
+    if (dockNextBtn && dockNextSub) {
+      dockNextBtn.disabled = isAiBusy || readyUnits.length === 0;
+      if (isAiBusy) {
+        dockNextSub.textContent = 'Wait...';
+        dockNextBtn.classList.remove('has-ready');
+      } else if (readyUnits.length === 0) {
+        dockNextSub.textContent = 'All moved ✓';
+        dockNextBtn.classList.remove('has-ready');
+      } else {
+        dockNextSub.textContent = `${readyUnits.length} left [N]`;
+        dockNextBtn.classList.add('has-ready');
+      }
+    }
     if (isAiBusy) {
       readySub.textContent = busyReason || 'Enemy turn...';
       endBtn.classList.remove('all-done');

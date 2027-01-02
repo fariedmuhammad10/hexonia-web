@@ -704,31 +704,58 @@ def build_bldg_windmill(p):
 
 
 def build_bldg_mine(p):
+    """Full Mountain-Mine tile replacement: carved rocky cliff backdrop + timber mine tunnel + steel rails + overflowing gem cart + lantern."""
     root = make_empty("Bldg_Mine")
-    # Timber mine portal + rails + loaded gem ore cart (raised slightly to perch nicely on mountain slope!)
-    add_box("MinePlatform", (0.56, 0.50, 0.06), p["stone_dark"], parent=root, loc=(0, -0.10, 0.28), bevel=0.01)
-    # Portal posts & beam
-    for sx in (-0.16, 0.16):
-        add_box(f"Post_{sx}", (0.06, 0.08, 0.30), p["dark_wood"], parent=root, loc=(sx, 0.04, 0.46), bevel=0.008)
-    add_box("Beam", (0.42, 0.10, 0.07), p["dark_wood"], parent=root, loc=(0, 0.04, 0.62), bevel=0.008)
-    add_box("TunnelDark", (0.24, 0.08, 0.26), p["obsidian"], parent=root, loc=(0, 0.06, 0.44), bevel=0.005)
-    # Ore cart overflowing with glowing purple gems!
-    add_box("Cart", (0.18, 0.22, 0.12), p["dark_steel"], parent=root, loc=(0, -0.18, 0.39), bevel=0.01)
-    for gx, gy, gz in ((-0.04, -0.18, 0.49), (0.05, -0.16, 0.50), (0.0, -0.22, 0.48)):
-        add_cylinder(f"OreGem_{gx}", 0.055, 0.008, 0.14, p["purple_gem"], parent=root, loc=(gx, gy, gz), segs=5, smooth=False)
-    add_sphere("MineLantern", 0.042, p["lantern"], parent=root, loc=(0.18, -0.02, 0.54))
+    # Rocky mine base slab flush at z=0
+    add_cylinder("MineBase", 0.62, 0.68, 0.08, p["stone_dark"], parent=root, loc=(0, 0, 0.04), segs=6, smooth=False)
+    # Carved rocky mountain cliff rising behind the mine portal (+Y is back!)
+    add_cylinder("CliffMain", 0.44, 0.14, 0.62, p["stone"], parent=root, loc=(0.0, 0.24, 0.35), segs=6, smooth=False)
+    add_cylinder("CliffCap", 0.16, 0.02, 0.20, p["snow"], parent=root, loc=(0.0, 0.24, 0.72), segs=6, smooth=False)
+    add_cylinder("CliffSideL", 0.28, 0.08, 0.44, p["stone_dark"], parent=root, loc=(-0.34, 0.14, 0.26), segs=5, smooth=False)
+    add_cylinder("CliffSideR", 0.26, 0.08, 0.40, p["stone_dark"], parent=root, loc=(0.34, 0.16, 0.24), segs=5, smooth=False)
+    # Heavy timber mine entrance frame embedded cleanly into the front face of the cliff!
+    for sx in (-0.21, 0.21):
+        add_box(f"Post_{sx}", (0.085, 0.11, 0.38), p["dark_wood"], parent=root, loc=(sx, -0.02, 0.27), bevel=0.01)
+    add_box("CrossBeam", (0.56, 0.14, 0.095), p["dark_wood"], parent=root, loc=(0, -0.02, 0.48), bevel=0.012)
+    add_box("TunnelVoid", (0.32, 0.12, 0.34), p["obsidian"], parent=root, loc=(0, 0.03, 0.25), bevel=0.008)
+    # Steel minecart tracks running out the front (-Y)!
+    for sx in (-0.095, 0.095):
+        add_box(f"Rail_{sx}", (0.028, 0.56, 0.024), p["steel"], parent=root, loc=(sx, -0.24, 0.095), bevel=0.004)
+    for ry in (-0.08, -0.20, -0.32, -0.44):
+        add_box(f"Tie_{ry}", (0.28, 0.04, 0.02), p["wood"], parent=root, loc=(0, ry, 0.085), bevel=0.003)
+    # Steel ore cart on tracks overflowing with glowing purple crystals & gold!
+    add_box("CartBody", (0.24, 0.28, 0.16), p["dark_steel"], parent=root, loc=(0, -0.28, 0.20), bevel=0.012)
+    for wx in (-0.125, 0.125):
+        for wy in (-0.19, -0.37):
+            add_cylinder(f"Wheel_{wx}_{wy}", 0.045, 0.045, 0.03, p["steel"], parent=root, loc=(wx, wy, 0.13), rot=(0, math.pi / 2, 0), segs=10)
+    for gx, gy, gz, sc in ((-0.05, -0.27, 0.34, 1.0), (0.06, -0.25, 0.35, 1.1), (0.0, -0.33, 0.33, 0.9)):
+        add_cylinder(f"OreGem_{gx}", 0.068 * sc, 0.010, 0.18 * sc, p["purple_gem"], parent=root, loc=(gx, gy, gz), segs=5, smooth=False)
+    # Bright glowing orange mine lanterns flanking the timber portal!
+    add_sphere("MineLanternL", 0.058, p["lantern"], parent=root, loc=(-0.22, -0.10, 0.38))
+    add_sphere("MineLanternR", 0.058, p["lantern"], parent=root, loc=(0.22, -0.10, 0.38))
+    # Golden pickaxe crest mounted above the tunnel beam!
+    add_cylinder("SignHandle", 0.02, 0.02, 0.24, p["wood"], parent=root, loc=(0, -0.09, 0.56), rot=(0, 0.55, 0))
+    add_box("SignPick", (0.22, 0.03, 0.045), p["accent"], parent=root, loc=(0, -0.09, 0.63), bevel=0.006)
     return root
 
 
 def build_bldg_quarry(p):
+    """Full Mountain-Quarry tile replacement: carved stepped stone cliff terraces + A-frame hoist crane + carved marble blocks."""
     root = make_empty("Bldg_Quarry")
-    add_box("QuarryStep1", (0.60, 0.54, 0.08), p["stone"], parent=root, loc=(0, -0.06, 0.28), bevel=0.01)
-    add_box("QuarryStep2", (0.44, 0.36, 0.10), p["marble"], parent=root, loc=(-0.06, 0.04, 0.36), bevel=0.01)
-    # Wooden A-frame hoist crane lifting a carved marble block
-    for sx in (-0.16, 0.16):
-        add_cylinder(f"CraneLeg_{sx}", 0.024, 0.026, 0.48, p["wood"], parent=root, loc=(sx, -0.12, 0.52), rot=(0.2, sx * -0.35, 0))
-    add_cylinder("CraneJib", 0.025, 0.025, 0.36, p["dark_wood"], parent=root, loc=(0.06, -0.16, 0.72), rot=(0, 1.2, 0))
-    add_box("MarbleBlock", (0.16, 0.14, 0.14), p["marble"], parent=root, loc=(0.18, -0.22, 0.52), bevel=0.01)
+    add_cylinder("QuarryBase", 0.62, 0.68, 0.08, p["stone_dark"], parent=root, loc=(0, 0, 0.04), segs=6, smooth=False)
+    # Stepped carved limestone/marble quarry terraces rising toward the back (+Y)
+    add_box("Terrace1", (0.78, 0.62, 0.14), p["stone"], parent=root, loc=(0, 0.08, 0.15), bevel=0.012)
+    add_box("Terrace2", (0.64, 0.42, 0.18), p["marble"], parent=root, loc=(-0.04, 0.20, 0.30), bevel=0.012)
+    add_box("Terrace3", (0.44, 0.26, 0.20), p["stone"], parent=root, loc=(-0.08, 0.30, 0.48), bevel=0.012)
+    # Tall timber A-frame crane hoisting a bright carved marble block!
+    for sx in (-0.18, 0.18):
+        add_cylinder(f"CraneLeg_{sx}", 0.03, 0.032, 0.60, p["dark_wood"], parent=root, loc=(sx, -0.10, 0.36), rot=(0.22, sx * -0.32, 0))
+    add_cylinder("CraneJib", 0.032, 0.032, 0.48, p["wood"], parent=root, loc=(0.08, -0.16, 0.62), rot=(0, 1.15, 0))
+    add_cylinder("HoistRope", 0.012, 0.012, 0.24, p["ivory"], parent=root, loc=(0.22, -0.22, 0.46))
+    add_box("HangingBlock", (0.20, 0.18, 0.18), p["marble"], parent=root, loc=(0.22, -0.22, 0.30), bevel=0.012)
+    # Stacked finished stone blocks in foreground
+    add_box("CutBlock1", (0.18, 0.16, 0.14), p["marble"], parent=root, loc=(-0.22, -0.26, 0.15), bevel=0.01)
+    add_box("CutBlock2", (0.16, 0.15, 0.13), p["cream"], parent=root, loc=(-0.02, -0.34, 0.145), bevel=0.01)
     return root
 
 
